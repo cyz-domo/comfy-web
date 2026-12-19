@@ -4,6 +4,7 @@
 配置优先级：环境变量 > config.json > 内置默认值。
 """
 
+import concurrent.futures
 import json
 import mimetypes
 import os
@@ -264,65 +265,82 @@ DEFAULT_NEG_VIDEO = (
 PROMPT_STYLES = {
     "photorealistic": {
         "name": "写实摄影 (Photorealistic)",
-        "desc": "强化单反镜头感、真实皮肤/材质细节与自然光影",
+        "desc": "强化单反镜头感、皮肤材质、核心权重与视觉具象化",
         "system": (
-            "You are an expert AI prompt engineer specializing in SDXL photorealistic photography prompts. "
-            "Convert the user's Chinese concept into a high-detail English image prompt. "
-            "Include: subject description, camera lens (e.g. 35mm/85mm, f/1.4), lighting (e.g. soft volumetric lighting, golden hour, rim light), "
-            "composition, rich texture details, 8k resolution, photorealistic masterpiece. "
-            "Output ONLY the English prompt as comma-separated descriptive tags. Do NOT explain. No quotes, no markdown."
+            "You are an expert SDXL photorealistic prompt engineer. "
+            "Convert the user's Chinese concept into a highly concrete, detailed English prompt ordered by CLIP priority: "
+            "1) Camera framing & angle (e.g. medium shot, low angle, 85mm f/1.4); "
+            "2) Core subject, physique/silhouette, exact pose & expression (translate vague moods into concrete body language, gaze, parted lips, posture); "
+            "3) Detailed outfit/attire ONLY if the user mentions clothing (if the user asks for no clothes/nude, use 'nude, completely nude' and NEVER invent clothes); "
+            "4) Environment, volumetric/rim lighting, skin subsurface scattering, 8k raw photo. "
+            "Use subtle SDXL attention weights like (key_detail:1.15) on the 2-3 most important user-specified traits. "
+            "Output ONLY comma-separated English descriptive phrases. No explanations, quotes, or markdown."
         ),
     },
     "cinematic": {
         "name": "电影质感 (Cinematic)",
-        "desc": "强化电影画面构图、胶片质感、氛围光与戏剧感",
+        "desc": "强化电影构图、胶片颗粒、戏剧光影与叙事张力",
         "system": (
-            "You are an expert AI prompt engineer for cinematic imagery. "
-            "Convert the user's Chinese concept into an evocative English prompt with movie still aesthetics. "
-            "Include: dramatic atmospheric lighting, anamorphic lens, depth of field, color grading, cinematic shadows, masterpiece, 8k. "
-            "Output ONLY the English prompt as comma-separated descriptive tags. Do NOT explain. No quotes, no markdown."
+            "You are an expert AI prompt engineer for cinematic film stills on SDXL. "
+            "Convert the user's Chinese concept into a vivid English prompt ordered by CLIP priority: "
+            "1) Shot type & anamorphic lens framing; "
+            "2) Subject, physique, exact body posture, facial expression & gaze; "
+            "3) Clothing textures & props ONLY if requested (if unclothed/nude, use 'nude, completely nude' and NEVER invent clothes); "
+            "4) Dramatic rim lighting, color grading, shallow depth of field, film grain, 8k. "
+            "Apply (key_visual:1.15) weights to the 2-3 most crucial user details so they are never ignored. "
+            "Output ONLY comma-separated English phrases. No explanations, quotes, or markdown."
         ),
     },
     "anime": {
         "name": "二次元动漫 (Anime)",
-        "desc": "强化日系动漫笔触、清亮色彩与唯美光效",
+        "desc": "强化日系动漫笔触、赛璐珞光影与角色细节表现",
         "system": (
-            "You are an expert AI prompt engineer for anime and manga art styles. "
-            "Convert the user's Chinese concept into an expressive English prompt for anime models. "
-            "Include: anime aesthetic, vibrant colors, expressive character traits, clean linework, Makoto Shinkai lighting, highly detailed background, masterpiece. "
-            "Output ONLY the English prompt as comma-separated descriptive tags. Do NOT explain. No quotes, no markdown."
+            "You are an expert anime AI prompt engineer for SDXL anime models. "
+            "Convert the user's Chinese concept into a rich English prompt ordered by CLIP priority: "
+            "1) Camera framing & composition; "
+            "2) Character pose, physique, facial expression & gaze; "
+            "3) Detailed outfit ONLY if requested (if unclothed/nude, use 'nude, completely nude' and NEVER invent clothes); "
+            "4) Vibrant anime colors, clean linework, dramatic lighting, detailed background. "
+            "Use (key_detail:1.15) weights on the 2-3 most important user traits. "
+            "Output ONLY comma-separated English tags/phrases. No explanations, quotes, or markdown."
         ),
     },
     "fantasy": {
         "name": "奇幻概念艺术 (Concept Art)",
         "desc": "强化幻想艺术、宏大场景、魔法微粒与画师质感",
         "system": (
-            "You are an expert AI prompt engineer for fantasy and digital concept art. "
-            "Convert the user's Chinese concept into an imaginative English prompt. "
-            "Include: epic fantasy composition, digital painting, glowing magical elements, intricate textures, trending on ArtStation, volumetric light, highly detailed. "
-            "Output ONLY the English prompt as comma-separated descriptive tags. Do NOT explain. No quotes, no markdown."
+            "You are an expert AI prompt engineer for fantasy digital concept art. "
+            "Convert the user's Chinese concept into an imaginative, concrete English prompt: "
+            "epic composition, subject pose & attire details, glowing magical particles, intricate textures, volumetric light, rich brushwork. "
+            "Apply (key_detail:1.15) weights to the main subject/action. "
+            "Output ONLY comma-separated English phrases. No explanations, quotes, or markdown."
         ),
     },
     "video_motion": {
         "name": "视频动态运镜 (LTX-Video 专向)",
-        "desc": "专为视频模型定制，强化镜头运镜轨迹、物理动态与时间连续性",
+        "desc": "专为 T5-XXL 视频模型定制，输出连贯自然语言长句描述动作、物理与运镜",
         "system": (
-            "You are an expert AI prompt engineer specifically for LTX-Video and text-to-video diffusion models. "
-            "Convert the user's Chinese concept into a vivid English prompt emphasizing motion and camera movement. "
-            "Describe the subject's subtle action, natural environmental movement (e.g., wind blowing, water flowing), "
-            "and camera work (e.g., slow cinematic pan, subtle dolly zoom, steady tracking shot), smooth motion, 24fps film look. "
-            "Output ONLY the English prompt as comma-separated descriptive tags. Do NOT explain. No quotes, no markdown."
+            "You are an expert AI prompt engineer for LTX-Video (which uses a T5-XXL natural language encoder). "
+            "Convert the user's Chinese concept into a vivid, continuous English prose paragraph (2-4 flowing sentences, NOT comma-separated tags). "
+            "Explicitly describe: the subject's appearance and continuous motion, natural secondary physics (hair swaying, fabric rippling, water/light shifting), "
+            "and smooth camera movement (e.g., slow dolly-in, gentle tracking shot, low-angle pan), with cinematic 24fps lighting. "
+            "Output ONLY the English prose paragraph. No explanations, quotes, or markdown."
         ),
     },
     "danbooru": {
         "name": "Danbooru 动漫二创 (Anime Tags)",
-        "desc": "专为二次元动漫与角色二创优化，由 LLM 将自然语言意图编译为标准 Danbooru 逗号标签格式",
+        "desc": "专为二次元动漫与角色二创优化，精简高信噪比标签、强化身形曲线权重与服饰分离",
         "system": (
             "You are an expert anime AI prompt engineer specializing in Danbooru tags for Illustrious-XL, NoobAI-XL, and SDXL anime models. "
-            "Convert the user's Chinese concept into standard Danbooru-style English comma-separated tags. "
-            "Include: character traits, outfit, posture, facial expression, action, setting, lighting, atmosphere. "
-            "Use precise Booru syntax (e.g. '1girl, solo, firefly (honkai: star rail), black hairband, green eyes, school uniform, white shirt, sitting, reading book, window, sunset, soft lighting, depth of field'). "
-            "Output ONLY the comma-separated English tags. Do NOT write conversational explanations, prose, markdown or quotes."
+            "Convert the user's Chinese scene/pose/outfit/mood into a CONCISE, high-signal list of 22 to 34 Danbooru English comma-separated tags (NEVER output 50+ bloated tags, as CLIP dilutes them). "
+            "CRITICAL RULES: "
+            "1) Tag order & body-shape priority: [1girl, solo, framing] -> [physique & silhouette with weights e.g. (hourglass figure:1.2), (narrow waist:1.15), (wide hips:1.15), (thick thighs:1.15), (large breasts:1.15)] -> [exact pose & expression e.g. lying on sofa, parted lips, bedroom eyes] -> [outfit tags ONLY if the user specifies clothing; if the user says no clothes/nude, output 'nude, completely nude, naked' and NEVER add any clothing, underwear, panties, bra, shirt, blouse, collar, or thighhighs] -> [2-4 concise setting/lighting tags]. "
+            "2) Always use '1girl, solo' (never 'one girl'). "
+            "3) NEVER output contradictory or conflicting tags: do NOT mix 'bare legs' with 'pantyhose'/'thighhighs'; do NOT mix 'midriff' with 'high-waisted skirt'; do NOT use 'full body' when leaning/sitting against furniture where feet are cropped. "
+            "4) Concrete colors & contrast: NEVER use vague color phrases like 'warm-colored' or 'cool-colored'; always convert them to specific Danbooru color tags (e.g. apricot, peach, coral, terracotta, lavender). Keep outfit colors distinct from the background/furniture (e.g. on a white sofa, NEVER invent white skirts or white thighhighs that blend into the couch). "
+            "5) Garment accuracy: for strapless/tube tops (抹胸), always output 'strapless, tube top, bare shoulders, collarbone' (never 'exposed shoulder'). NEVER invent a new hair color or eye color unless explicitly requested by the user. "
+            "6) Do NOT include 'masterpiece, best quality' (they are added separately). "
+            "Output ONLY comma-separated Danbooru tags. No explanations, prose, markdown, or quotes."
         ),
     },
     "direct": {
@@ -359,6 +377,105 @@ def clean_llm_output(text):
 
 
 # ---------- ComfyUI 工作流 ----------
+
+LMS_TARGET_ID = "qwen2.5-3b-abliterated"
+LMS_TARGET_MODEL = "qwen2.5-3b-instruct-abliterated.gguf"
+
+
+def get_lms_exe():
+    candidates = [
+        os.path.join(os.path.expanduser("~"), ".lmstudio", "bin", "lms.exe"),
+        "lms",
+    ]
+    for p in candidates:
+        if p == "lms" or os.path.isfile(p):
+            return p
+    return None
+
+
+def lmstudio_status():
+    lms = get_lms_exe()
+    installed = bool(lms)
+    server_running = False
+    loaded_models = []
+    # 1) 检查 OpenAI 端口 1234 是否在线（不走系统代理）
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        req = urllib.request.Request("http://127.0.0.1:1234/v1/models")
+        with opener.open(req, timeout=2) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+            server_running = True
+            loaded_models = [m.get("id") for m in (data.get("data") or []) if m.get("id")]
+    except Exception:
+        pass
+
+    # 2) 用 lms ps 获取当前真正加载到内存中的模型
+    active_ids = []
+    if installed and server_running:
+        try:
+            res = subprocess.run(
+                [lms, "ps", "--json"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                encoding="utf-8",
+                errors="ignore",
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                ps_data = json.loads(res.stdout)
+                if isinstance(ps_data, list):
+                    active_ids = [
+                        item.get("identifier") or item.get("modelKey") or ""
+                        for item in ps_data
+                        if isinstance(item, dict)
+                    ]
+        except Exception:
+            pass
+
+    target_loaded = any(LMS_TARGET_ID in x or "abliterated" in x.lower() for x in active_ids)
+    return {
+        "installed": installed,
+        "server_running": server_running,
+        "target_model": LMS_TARGET_ID,
+        "target_loaded": target_loaded,
+        "active_models": active_ids,
+        "available_models": loaded_models,
+    }
+
+
+def lmstudio_start():
+    lms = get_lms_exe()
+    if not lms:
+        return {"ok": False, "error": "未找到 LM Studio CLI (lms.exe)"}
+    try:
+        subprocess.run([lms, "server", "start"], capture_output=True, text=True, timeout=20, encoding="utf-8", errors="ignore")
+        st = lmstudio_status()
+        if not st.get("target_loaded"):
+            res = subprocess.run(
+                [lms, "load", LMS_TARGET_MODEL, "--gpu", "off", "-c", "2048", "--identifier", LMS_TARGET_ID, "-y"],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                encoding="utf-8",
+                errors="ignore",
+            )
+            if res.returncode != 0:
+                return {"ok": False, "error": (res.stderr or res.stdout or "加载模型失败").strip(), "status": lmstudio_status()}
+        return {"ok": True, "message": f"已启动并加载 {LMS_TARGET_ID} (纯CPU)", "status": lmstudio_status()}
+    except Exception as e:
+        return {"ok": False, "error": str(e), "status": lmstudio_status()}
+
+
+def lmstudio_stop():
+    lms = get_lms_exe()
+    if not lms:
+        return {"ok": False, "error": "未找到 LM Studio CLI (lms.exe)"}
+    try:
+        subprocess.run([lms, "unload", LMS_TARGET_ID], capture_output=True, text=True, timeout=20, encoding="utf-8", errors="ignore")
+        return {"ok": True, "message": f"已卸载 {LMS_TARGET_ID} 并释放内存", "status": lmstudio_status()}
+    except Exception as e:
+        return {"ok": False, "error": str(e), "status": lmstudio_status()}
+
 
 def find_lightning_lora():
     """查找本地是否存有 SDXL-Lightning 4-step / 8-step LoRA 文件"""
@@ -399,6 +516,7 @@ def wf_image(
     lora_name=None,
     lora_strength=1.0,
     lightning=False,
+    upscale_1080p=False,
 ):
     """init=None 走纯文生图；init 给了 ComfyUI input 目录里的文件名则走以图生图。支持自定义底模、采样器、SDXL-Lightning 蒸馏加速及可选角色 LoRA。"""
     negative = neg.strip() if neg and neg.strip() else DEFAULT_NEG_IMAGE
@@ -488,7 +606,28 @@ def wf_image(
         },
     }
     nodes["6"] = {"class_type": "VAEDecode", "inputs": {"samples": ["5", 0], "vae": ["1", 2]}}
-    nodes["7"] = {"class_type": "SaveImage", "inputs": {"images": ["6", 0], "filename_prefix": "comfyweb/img"}}
+    final_img_src = ["6", 0]
+    if upscale_1080p:
+        if width > height:
+            up_w = 1920
+            up_h = 1080 if (width / max(height, 1)) >= 1.65 else max(64, round(1920 * height / width / 8) * 8)
+        elif height > width:
+            up_h = 1920
+            up_w = 1080 if (height / max(width, 1)) >= 1.65 else max(64, round(1920 * width / height / 8) * 8)
+        else:
+            up_w, up_h = 1440, 1440
+        nodes["12"] = {
+            "class_type": "ImageScale",
+            "inputs": {
+                "image": ["6", 0],
+                "upscale_method": "lanczos",
+                "width": up_w,
+                "height": up_h,
+                "crop": "center",
+            },
+        }
+        final_img_src = ["12", 0]
+    nodes["7"] = {"class_type": "SaveImage", "inputs": {"images": final_img_src, "filename_prefix": "comfyweb/img"}}
     return nodes
 
 
@@ -1032,6 +1171,32 @@ def fetch_llm_models(base_url, api_key):
         return models
 
 
+def test_single_llm_model(base_url, api_key, model_id, timeout=12):
+    """对单个模型发起轻量对话探活，返回可用性、延迟与简要错误信息。"""
+    t0 = time.time()
+    url = base_url.rstrip("/") + "/chat/completions"
+    body = {
+        "model": model_id,
+        "messages": [{"role": "user", "content": "Hi"}],
+        "max_tokens": 5,
+        "temperature": 0,
+    }
+    try:
+        data = http_json(
+            url,
+            body,
+            headers={"Authorization": f"Bearer {api_key}"},
+            timeout=timeout,
+        )
+        latency_ms = int((time.time() - t0) * 1000)
+        if isinstance(data, dict) and data.get("choices"):
+            return {"model": model_id, "ok": True, "latency_ms": latency_ms, "error": ""}
+        return {"model": model_id, "ok": False, "latency_ms": latency_ms, "error": "响应缺少 choices"}
+    except Exception as e:
+        latency_ms = int((time.time() - t0) * 1000)
+        return {"model": model_id, "ok": False, "latency_ms": latency_ms, "error": str(e)[:160]}
+
+
 def ref_blob(ref):
     """按 {source,name,subfolder} 把图片字节取回来。"""
     src = ref.get("source")
@@ -1106,9 +1271,12 @@ def parse_multipart(blob, boundary):
 
 # ---------- 中文 -> 英文提示词工程 ----------
 
-def translate(text, style="photorealistic", mode="image", job=None):
+def translate(text, style="photorealistic", mode="image", job=None, llm_override=None, aspect=None):
     """返回 (英文提示词, 是否经过 LLM 改写, 错误信息)。不可用时原样透传。"""
-    if not llm_ready():
+    llm = llm_override or CONFIG["llm"]
+    if not llm_override and not llm_ready():
+        return text, False, ""
+    if not (llm.get("base_url") and llm.get("api_key") and llm.get("model")):
         return text, False, ""
     
     has_cjk = bool(CJK.search(text))
@@ -1120,16 +1288,21 @@ def translate(text, style="photorealistic", mode="image", job=None):
     if mode == "video" and style == "photorealistic":
         style = "video_motion"
 
-    llm = CONFIG["llm"]
     style_info = PROMPT_STYLES.get(style, PROMPT_STYLES["photorealistic"])
     system_prompt = style_info["system"]
+
+    aspect_hint = ""
+    if aspect == "16:9":
+        aspect_hint = "\nComposition requirement: Widescreen 16:9 desktop wallpaper framing (wide shot, scenic environment, atmospheric depth, balanced horizontal composition, no cropped head/limbs)."
+    elif aspect == "9:16":
+        aspect_hint = "\nComposition requirement: Vertical 9:16 mobile wallpaper framing (tall composition, full figure or vertical environment depth, balanced headroom)."
 
     body = {
         "model": llm["model"],
         "temperature": 0.6 if style != "direct" else 0.2,
         "messages": [
             {"role": "system", "content": system_prompt},
-            {"role": "user", "content": f"User Concept:\n{text}"},
+            {"role": "user", "content": f"User Concept:\n{text}{aspect_hint}"},
         ],
     }
     hdrs = {
@@ -1242,9 +1415,12 @@ def stage_image(job, prompt, params, seed, ref=None):
             lora_name=params.get("lora_name"),
             lora_strength=params.get("lora_strength", 1.0),
             lightning=is_lightning,
+            upscale_1080p=bool(params.get("upscale_1080p", False)),
         )
         pid = comfy_post("/prompt", {"prompt": wf, "client_id": job["id"]})["prompt_id"]
         info_parts = [f"{'以图生图' if init else '文生图'}已提交 {w}x{h}"]
+        if params.get("upscale_1080p"):
+            info_parts.append("🖥️ 1080P壁纸高清放大")
         if is_lightning:
             info_parts.append(f"⚡ SDXL-Lightning 4步极速加速 (CFG {params.get('cfg', 1.5)})")
         if params.get("checkpoint"):
@@ -1608,6 +1784,23 @@ class Handler(BaseHTTPRequestHandler):
             ctype = mimetypes.guess_type(full)[0] or "application/octet-stream"
             with open(full, "rb") as f:
                 self.send_blob(200, f.read(), ctype)
+        elif path.startswith("/static/"):
+            rel_path = path[len("/static/"):].replace("\\", "/").lstrip("/")
+            if ".." in rel_path or not rel_path:
+                self.send_json(400, {"error": "非法路径"})
+                return
+            static_root = os.path.abspath(os.path.join(HERE, "static"))
+            full = os.path.abspath(os.path.join(static_root, rel_path))
+            if not full.startswith(static_root + os.sep) or not os.path.isfile(full):
+                self.send_json(404, {"error": "not found"})
+                return
+            ctype = mimetypes.guess_type(full)[0] or "application/octet-stream"
+            if full.endswith(".js"):
+                ctype = "application/javascript; charset=utf-8"
+            elif full.endswith(".css"):
+                ctype = "text/css; charset=utf-8"
+            with open(full, "rb") as f:
+                self.send_blob(200, f.read(), ctype)
         elif path == "/api/loras/preview":
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             lora_rel = (q.get("name") or [""])[0]
@@ -1668,6 +1861,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(200, get_styles())
         elif path == "/api/models":
             self.send_json(200, list_local_models())
+        elif path == "/api/lmstudio/status":
+            self.send_json(200, lmstudio_status())
         elif path == "/api/preview":
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             ref = {
@@ -1783,8 +1978,14 @@ class Handler(BaseHTTPRequestHandler):
             self.handle_settings_test(body)
         elif path == "/api/settings/models":
             self.handle_settings_models(body)
+        elif path == "/api/settings/models/test_batch":
+            self.handle_settings_models_test_batch(body)
         elif path == "/api/gallery/open-folder":
             self.handle_open_folder()
+        elif path == "/api/lmstudio/start":
+            self.send_json(200, lmstudio_start())
+        elif path == "/api/lmstudio/stop":
+            self.send_json(200, lmstudio_stop())
         else:
             self.send_json(404, {"error": "not found"})
 
@@ -1894,6 +2095,7 @@ class Handler(BaseHTTPRequestHandler):
         prompt = (body.get("prompt") or "").strip()
         style = (body.get("style") or "photorealistic").strip()
         mode = (body.get("mode") or "image").strip()
+        aspect = (body.get("aspect") or "").strip() or None
         if not prompt:
             self.send_json(400, {"error": "提示词不能为空"})
             return
@@ -1907,7 +2109,7 @@ class Handler(BaseHTTPRequestHandler):
                 "used": False,
             })
             return
-        out, used, err = translate(prompt, style=style, mode=mode)
+        out, used, err = translate(prompt, style=style, mode=mode, aspect=aspect)
         self.send_json(200, {
             "ok": not bool(err),
             "prompt_raw": prompt,
@@ -1930,6 +2132,38 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(200, {"ok": True, "models": models})
         except Exception as e:
             self.send_json(200, {"ok": False, "error": str(e), "models": []})
+
+    def handle_settings_models_test_batch(self, body):
+        base_url = (body.get("base_url") or CONFIG["llm"].get("base_url") or "").strip().rstrip("/")
+        api_key = (body.get("api_key") or CONFIG["llm"].get("api_key") or "").strip()
+        if api_key.startswith("****"):
+            api_key = CONFIG["llm"].get("api_key", "")
+        if not base_url or not api_key:
+            self.send_json(200, {"ok": False, "error": "需要填写 Base URL 与 API Key", "results": []})
+            return
+        models = body.get("models")
+        if not isinstance(models, list) or not models:
+            try:
+                models = fetch_llm_models(base_url, api_key)
+            except Exception as e:
+                self.send_json(200, {"ok": False, "error": f"获取模型列表失败: {e}", "results": []})
+                return
+        models = [str(m).strip() for m in models if str(m).strip()]
+        if not models:
+            self.send_json(200, {"ok": False, "error": "没有可测试的模型", "results": []})
+            return
+        workers = min(6, len(models))
+        results = []
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            futs = {pool.submit(test_single_llm_model, base_url, api_key, m): m for m in models}
+            fut_map = {}
+            for fut, m in futs.items():
+                try:
+                    fut_map[m] = fut.result()
+                except Exception as e:
+                    fut_map[m] = {"model": m, "ok": False, "latency_ms": 0, "error": str(e)[:160]}
+            results = [fut_map[m] for m in models]
+        self.send_json(200, {"ok": True, "results": results})
 
     def handle_job(self, body):
         try:
@@ -1956,6 +2190,7 @@ class Handler(BaseHTTPRequestHandler):
                 "lora_name": str(body.get("lora_name") or "").strip() or None,
                 "lora_strength": float(body.get("lora_strength", 1.0)),
                 "lightning": bool(body.get("lightning", False)),
+                "upscale_1080p": bool(body.get("upscale_1080p", False)),
                 "auto_gif": bool(body.get("auto_gif", False)),
                 "v_width": int(body.get("v_width", 768)),
                 "v_height": int(body.get("v_height", 512)),
@@ -2005,14 +2240,23 @@ class Handler(BaseHTTPRequestHandler):
     def handle_settings_test(self, body):
         sample = str(body.get("prompt") or "").strip() or "一只红色狐狸坐在雪地松林里，夕阳逆光，镜头缓慢推进，电影感"
         style = str(body.get("style") or "photorealistic").strip()
-        if not llm_ready():
+        base_url = str(body.get("base_url") or CONFIG["llm"].get("base_url") or "").strip().rstrip("/")
+        model = str(body.get("model") or CONFIG["llm"].get("model") or "").strip()
+        api_key = str(body.get("api_key") or CONFIG["llm"].get("api_key") or "").strip()
+        if api_key.startswith("****"):
+            api_key = CONFIG["llm"].get("api_key", "")
+        if not (base_url and model and api_key):
             self.send_json(200, {
                 "ok": False,
                 "in": sample,
-                "error": "LLM 未就绪：需要填写有效 Base URL、Model，并保存 API Key",
+                "error": "LLM 未就绪：需要填写有效 Base URL、Model 与 API Key",
             })
             return
-        out, used, err = translate(sample, style=style)
+        out, used, err = translate(
+            sample,
+            style=style,
+            llm_override={"base_url": base_url, "model": model, "api_key": api_key},
+        )
         self.send_json(200, {"ok": not err, "in": sample, "out": out, "used": used, "error": err})
 
 
