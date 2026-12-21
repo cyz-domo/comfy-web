@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#292524"/>
+      <stop offset="100%" stop-color="#1C1917"/>
+    </linearGradient>
+    <linearGradient id="spark" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FAF7F2"/>
+      <stop offset="55%" stop-color="#F2C6A0"/>
+      <stop offset="100%" stop-color="#C46C48"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#bg)"/>
+  <rect x="3" y="3" width="58" height="58" rx="15" fill="none" stroke="#F8F4EE" stroke-opacity="0.14" stroke-width="1.5"/>
+  <!-- Main 4-point creative sparkle -->
+  <path d="M32 13 C34.2 24.5 39.5 29.8 51 32 C39.5 34.2 34.2 39.5 32 51 C29.8 39.5 24.5 34.2 13 32 C24.5 29.8 29.8 24.5 32 13 Z" fill="url(#spark)"/>
+  <!-- Subtle accent dot -->
+  <circle cx="46.5" cy="17.5" r="3" fill="#D98A63"/>
+</svg>

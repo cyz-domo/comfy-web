@@ -2437,6 +2437,12 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/", "/index.html"):
             with open(os.path.join(HERE, "index.html"), "rb") as f:
                 self.send_blob(200, f.read(), "text/html; charset=utf-8")
+        elif path == "/favicon.ico":
+            fav = os.path.join(HERE, "static", "favicon.svg")
+            if os.path.isfile(fav):
+                self.send_file_cached(fav, "image/svg+xml", "public, max-age=604800")
+            else:
+                self.send_json(404, {"error": "not found"})
         elif path in ("/gallery", "/gallery.html"):
             with open(os.path.join(HERE, "gallery.html"), "rb") as f:
                 self.send_blob(200, f.read(), "text/html; charset=utf-8")

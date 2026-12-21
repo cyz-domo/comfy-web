@@ -4,6 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>ComfyWeb Studio · AI 文生图 / 文生视频工作台</title>
+<link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
 <link rel='stylesheet' href='/static/styles.css' />
 </head>
 <body class="public-landing">
@@ -456,6 +457,15 @@
             <label>采样步数</label>
             <input type="number" id="vsteps" value="20" min="10" max="40" />
           </div>
+        </div>
+        <div style="margin-top:.75rem">
+          <label>分段续写 (自动拼接长视频)</label>
+          <select id="vsegments">
+            <option value="1" selected>1 段 (单次生成 · 默认)</option>
+            <option value="2">2 段连续续写 (自动拼接 · ~3-4 秒)</option>
+            <option value="3">3 段连续续写 (自动拼接 · ~4.5-6 秒)</option>
+            <option value="4">4 段连续续写 (自动拼接 · ~6-8 秒)</option>
+          </select>
         </div>
         <!-- 自动导出 GIF 选项 -->
         <div class="gif-check-card">
