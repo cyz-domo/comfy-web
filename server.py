@@ -1645,10 +1645,80 @@ def extract_danbooru_tags(text):
         if "uncensored" not in matched:
             matched.append("uncensored")
 
-    # 颜色与服饰绑定：避免“灰粉色毛衣”等孤立颜色词漂移到头发上
-    if any(k in text for k in ("灰粉", "粉色", "粉红")) and "毛衣" in text:
-        matched = [t for t in matched if t not in ("pink", "pale pink", "dusty pink")]
-        matched = ["(pink sweater:1.2)", "pale pink sweater", "oversized sweater"] + matched
+    # 通用颜色-服饰/物品自动绑定：防止任意“颜色+服饰”在 CLIP 中发生颜色串台（如红围巾变灰、白裙子变发色）
+    color_cn_patterns = [
+        (r"(?:米白|奶白|乳白|卡其|杏|香槟)色?", "beige", ("beige", "cream")),
+        (r"(?:灰粉)色?", "pale pink", ("pink", "pale pink", "dusty pink")),
+        (r"(?:浅蓝|天蓝|浅青)色?", "light blue", ("blue", "light blue", "cyan")),
+        (r"(?:深蓝|藏蓝|海军蓝)色?", "dark blue", ("blue",)),
+        (r"(?:酒红|暗红)色?", "burgundy", ("burgundy", "red")),
+        (r"(?:朱红|正红|鲜红|红)色?", "red", ("red",)),
+        (r"(?:粉红|粉)色?", "pink", ("pink",)),
+        (r"(?:纯白|雪白|白)色?", "white", ("white",)),
+        (r"(?:纯黑|深黑|黑)色?", "black", ("black",)),
+        (r"(?:驼|棕|咖啡|褐)色?", "brown", ("brown",)),
+        (r"(?:金黄|金)色?", "golden", ("yellow", "golden")),
+        (r"(?:黄)色?", "yellow", ("yellow", "golden")),
+        (r"(?:淡紫|浅紫|紫)色?", "purple", ("purple",)),
+        (r"(?:墨绿|浅绿|绿)色?", "green", ("green",)),
+        (r"(?:灰)色?", "grey", ("grey", "gray")),
+    ]
+    garment_cn_patterns = [
+        (r"(?:长筒袜|过膝袜|及膝袜|丝袜|长袜)", "thighhighs"),
+        (r"(?:连衣裙|长裙|纱裙)", "dress"),
+        (r"(?:百褶裙|短裙|半身裙|裙子)", "skirt"),
+        (r"(?:大衣|风衣|外套)", "coat"),
+        (r"(?:毛衣|针织衫)", "sweater"),
+        (r"(?:衬衫|衬衣)", "shirt"),
+        (r"(?:开衫)", "cardigan"),
+        (r"(?:卫衣|连帽衫)", "hoodie"),
+        (r"(?:比基尼|泳衣)", "bikini"),
+        (r"(?:围巾)", "scarf"),
+        (r"(?:浴衣)", "yukata"),
+        (r"(?:和服|振袖)", "kimono"),
+        (r"(?:汉服|襦裙)", "hanfu"),
+        (r"(?:短裤|热裤)", "shorts"),
+        (r"(?:长裤|裤子)", "pants"),
+        (r"(?:蝴蝶结|领结|发带|丝带)", "ribbon"),
+        (r"(?:草帽|贝雷帽|帽子)", "hat"),
+        (r"(?:高跟鞋|凉鞋|靴子|鞋子)", "shoes"),
+    ]
+    color_union = "|".join(f"(?P<c{i}>{p})" for i, (p, _, _) in enumerate(color_cn_patterns))
+    garment_union = "|".join(f"(?P<g{j}>{p})" for j, (p, _) in enumerate(garment_cn_patterns))
+    cg_pat = re.compile(rf"({color_union})(?:的)?(?:(?![和配与及加、，。])[\u4e00-\u9fff]){{0,5}}?({garment_union})")
+    bound_tags = []
+    loose_colors_to_remove = set()
+    for m_cg in cg_pat.finditer(text):
+        phrase = m_cg.group(0)
+        en_color, loose_set = None, ()
+        for i, (_, ec, ls) in enumerate(color_cn_patterns):
+            if m_cg.group(f"c{i}"):
+                en_color, loose_set = ec, ls
+                break
+        en_garment = None
+        for j, (_, eg) in enumerate(garment_cn_patterns):
+            if m_cg.group(f"g{j}"):
+                en_garment = eg
+                break
+        if en_color and en_garment:
+            tag = f"({en_color} {en_garment}:1.2)"
+            if tag not in bound_tags:
+                bound_tags.append(tag)
+            if en_garment == "scarf" and any(k in phrase for k in ("格纹", "格子")):
+                if "(plaid scarf:1.2)" not in bound_tags:
+                    bound_tags.append("(plaid scarf:1.2)")
+                    bound_tags.append("tartan")
+                matched = [t for t in matched if t not in ("scarf", "plaid")]
+            for lc in loose_set:
+                loose_colors_to_remove.add(lc)
+    if loose_colors_to_remove:
+        matched = [t for t in matched if t not in loose_colors_to_remove]
+    if bound_tags:
+        matched = bound_tags + [t for t in matched if t not in bound_tags]
+
+    if any(k in text for k in ("金黄", "黄色")) and any(k in text for k in ("银杏", "落叶", "枫叶")):
+        matched = [t for t in matched if t not in ("yellow", "golden", "autumn leaves")]
+        matched = matched + ["golden autumn leaves"]
     if "软垫" in text or "飘窗" in text:
         matched = [t for t in matched if t != "sofa"]
 
