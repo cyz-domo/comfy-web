@@ -922,6 +922,7 @@ async function triggerGeneration() {
     seed: +$("seed").value || 0,
     v_width: vw, v_height: vh,
     length: +$("length").value || 49,
+    video_segments: $("vsegments") ? (+$("vsegments").value || 1) : 1,
     v_steps: +$("vsteps").value || 20,
     auto_gif: $("auto-gif") ? $("auto-gif").checked : false,
     denoise: +$("denoise").value || 0.50,
@@ -1306,7 +1307,7 @@ function renderGalleryItems() {
            <video data-src="${it.url}" muted loop playsinline preload="none"></video>
            <span class="gallery-play-icon">▶</span>
          </div><span class="${badgeClass}">${badgeText}</span>`
-      : `<img src="${it.url}" alt="${esc(it.file)}" loading="lazy" /><span class="${badgeClass}">${badgeText}</span>`;
+      : `<img src="${it.thumb_url || it.url}" alt="${esc(it.file)}" loading="lazy" decoding="async" /><span class="${badgeClass}">${badgeText}</span>`;
     const ownerTag = (currentUser && currentUser.role === "admin" && it.owner)
       ? `<span class="badge" style="top:6px;left:6px;right:auto;background:rgba(15,23,42,0.82);color:#93c5fd">👤 ${esc(it.owner)}</span>`
       : "";
@@ -1525,18 +1526,29 @@ function renderLightboxItem() {
       <video src="${fileUrl}" controls autoplay loop playsinline></video>
     `;
   } else {
+    const thumbUrl = (!isGif && item.thumb_url) ? item.thumb_url : fileUrl;
     $("lightbox-btn-zoom").style.display = "inline-flex";
     $("lightbox-btn-to-i2i").style.display = "inline-flex";
     $("lightbox-btn-to-video").style.display = "inline-flex";
     $("lightbox-btn-to-gif").style.display = "none";
     $("lightbox-media-wrap").innerHTML = `
-      <img src="${fileUrl}" alt="${esc(item.file)}" id="lightbox-img-el" class="can-zoom" />
+      <img src="${thumbUrl}" alt="${esc(item.file)}" id="lightbox-img-el" class="can-zoom" />
     `;
     const imgEl = $("lightbox-img-el");
     if (imgEl) {
       imgEl.onclick = () => {
         setLightboxZoom(!isLightboxZoomed);
       };
+      if (thumbUrl !== fileUrl) {
+        const expectedIdx = currentLightboxIdx;
+        const hi = new Image();
+        hi.onload = () => {
+          if (currentLightboxIdx === expectedIdx && $("lightbox-img-el") === imgEl) {
+            imgEl.src = fileUrl;
+          }
+        };
+        hi.src = fileUrl;
+      }
     }
   }
 

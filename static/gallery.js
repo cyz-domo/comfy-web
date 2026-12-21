@@ -78,6 +78,7 @@
           mediaType: mType,
           file: meta.file,
           url: meta.url || `/outputs/${encodeURIComponent(meta.file)}`,
+          thumb_url: meta.thumb_url || (mType === "image" ? `/api/thumb/${encodeURIComponent(meta.file)}?w=480` : null),
           width: meta.width || (mType === "video" ? params.v_width : params.width) || 0,
           height: meta.height || (mType === "video" ? params.v_height : params.height) || 0,
         });
@@ -89,6 +90,7 @@
           mediaType: "image",
           file: meta.image.file,
           url: `/outputs/${encodeURIComponent(meta.image.file)}`,
+          thumb_url: `/api/thumb/${encodeURIComponent(meta.image.file)}?w=480`,
           width: meta.image.width || params.width || 0,
           height: meta.image.height || params.height || 0,
         });
@@ -182,8 +184,8 @@
 
     const mediaHtml =
       item.mediaType === "video"
-        ? `<video src="${item.url}" muted loop playsinline preload="metadata"></video>`
-        : `<img class="is-loading" src="${item.url}" alt="${escapeHtml(item.prompt_raw || item.id)}" loading="lazy" decoding="async">`;
+        ? `<video src="${item.url}" muted loop playsinline preload="none"></video>`
+        : `<img class="is-loading" src="${item.thumb_url || item.url}" alt="${escapeHtml(item.prompt_raw || item.id)}" loading="lazy" decoding="async">`;
 
     card.innerHTML = `
       <div class="gal-card-media" style="${ratioStyle}">
@@ -360,8 +362,8 @@
       thumb.className = `film-thumb${idx === state.viewerIdx ? " active" : ""}`;
       thumb.innerHTML =
         it.mediaType === "video"
-          ? `<video src="${it.url}" muted preload="metadata"></video>`
-          : `<img src="${it.url}" alt="" loading="lazy">`;
+          ? `<video src="${it.url}" muted preload="none"></video>`
+          : `<img src="${it.thumb_url || it.url}" alt="" loading="lazy" decoding="async">`;
       thumb.addEventListener("click", () => showViewerItem(idx));
       strip.appendChild(thumb);
     });
@@ -412,13 +414,47 @@
       imgEl.hidden = false;
       zoomBar.style.opacity = "1";
       zoomBar.style.pointerEvents = "auto";
-      $("minimap-img").src = item.url;
+      const thumbSrc = (item.mediaType === "image" && item.thumb_url) ? item.thumb_url : item.url;
+      $("minimap-img").src = thumbSrc;
+      let fittedOnce = false;
       imgEl.onload = () => {
         state.natW = imgEl.naturalWidth || item.width || 1024;
         state.natH = imgEl.naturalHeight || item.height || 1024;
-        fitToStage();
+        if (!fittedOnce) {
+          fittedOnce = true;
+          fitToStage();
+        } else {
+          applyTransform();
+        }
       };
-      imgEl.src = item.url;
+      imgEl.src = thumbSrc;
+
+      // 点开后先秒显缩略图，再后台静默拉取高清原图并无缝替换
+      if (thumbSrc !== item.url) {
+        const expectedIdx = state.viewerIdx;
+        const hi = new Image();
+        hi.onload = () => {
+          if (state.viewerIdx === expectedIdx && !imgEl.hidden) {
+            const prevScale = state.scale;
+            const prevNatW = state.natW || 1;
+            imgEl.onload = () => {
+              const newW = imgEl.naturalWidth || item.width || prevNatW;
+              const newH = imgEl.naturalHeight || item.height || state.natH;
+              const ratio = prevNatW / newW;
+              state.natW = newW;
+              state.natH = newH;
+              if (Math.abs(prevScale - state.fitScale) < 0.02) {
+                fitToStage();
+              } else {
+                state.scale = prevScale * ratio;
+                applyTransform();
+              }
+            };
+            imgEl.src = item.url;
+          }
+        };
+        hi.src = item.url;
+      }
     }
 
     // 填充右侧参数面板

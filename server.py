@@ -778,6 +778,61 @@ def ensure_av_available():
         sys.path.insert(0, site_pkg)
 
 
+def extract_last_frame_png(mp4_path, dst_png_path):
+    """使用 PyAV 提取视频最后一帧保存为 PNG，用于下一段视频首帧续写"""
+    ensure_av_available()
+    import av
+    container = av.open(mp4_path)
+    try:
+        stream = container.streams.video[0]
+        last_img = None
+        for frame in container.decode(stream):
+            last_img = frame.to_image()
+        if last_img is None:
+            raise RuntimeError("未能从视频中解码出任何帧")
+        last_img.save(dst_png_path, format="PNG")
+    finally:
+        container.close()
+
+
+def concat_mp4_segments(segment_paths, out_mp4_path, fps=24):
+    """使用 PyAV 无缝拼接多段 MP4（自动跳过后续段落的首帧以消除接缝停顿）"""
+    ensure_av_available()
+    import av
+    out_container = av.open(out_mp4_path, mode="w")
+    out_stream = None
+    total_frames = 0
+    w, h = 0, 0
+    try:
+        for seg_idx, seg_path in enumerate(segment_paths):
+            in_container = av.open(seg_path)
+            try:
+                in_stream = in_container.streams.video[0]
+                for f_idx, frame in enumerate(in_container.decode(in_stream)):
+                    if seg_idx > 0 and f_idx == 0:
+                        continue  # 跳过重复的首帧（即上一段的尾帧）
+                    img = frame.to_image()
+                    if out_stream is None:
+                        w, h = img.size
+                        out_stream = out_container.add_stream("h264", rate=int(fps))
+                        out_stream.width = w
+                        out_stream.height = h
+                        out_stream.pix_fmt = "yuv420p"
+                    vf = av.VideoFrame.from_image(img)
+                    for pkt in out_stream.encode(vf):
+                        out_container.mux(pkt)
+                    total_frames += 1
+            finally:
+                in_container.close()
+        if out_stream is not None:
+            for pkt in out_stream.encode():
+                out_container.mux(pkt)
+    finally:
+        out_container.close()
+    dur = round(total_frames / float(fps), 2) if fps else 0
+    return {"width": w, "height": h, "frame_count": total_frames, "duration": dur, "fps": float(fps)}
+
+
 def convert_mp4_to_gif(video_filename, job_meta=None, max_dim=480, target_fps=12):
     """将生成的 MP4 视频快速转为高品质轻量自适应调色板循环 GIF 动图"""
     ensure_av_available()
@@ -1192,6 +1247,7 @@ def list_gallery(limit=100, viewer=None, filter_owner=None):
             "size": st.st_size,
             "mtime": st.st_mtime,
             "url": f"/outputs/{fn}",
+            "thumb_url": f"/api/thumb/{urllib.parse.quote(fn)}?w=480" if item_type == "image" else None,
             "seconds": secs,
             "width": w,
             "height": h,
@@ -1752,25 +1808,70 @@ def stage_image(job, prompt, params, seed, ref=None):
 
 def stage_video(job, prompt, params, seed, ref):
     name, temp = stage_ref(ref, job)
+    segments = max(1, min(6, int(params.get("video_segments") or 1)))
+    temp_inputs = []
+    temp_segs = []
     try:
-        wf = wf_video(
-            prompt,
-            name,
-            params["v_width"],
-            params["v_height"],
-            params["length"],
-            params["v_steps"],
-            seed,
-            params["strength"],
-            neg=params.get("negative_prompt"),
-            cfg=params.get("v_cfg", 3.0),
-        )
-        pid = comfy_post("/prompt", {"prompt": wf, "client_id": job["id"]})["prompt_id"]
-        job["logs"].append(f"图生视频已提交 prompt_id={pid}")
-        item, secs = wait_for_output(pid, "22", job=job)
-        fname, meta = pull(item, f"{job['id']}_vid")
-        job["video"] = {"file": fname, "seconds": round(secs, 1), **meta}
-        job["logs"].append(f"图生视频完成 {round(secs, 1)}s -> {fname}")
+        if segments == 1:
+            wf = wf_video(
+                prompt,
+                name,
+                params["v_width"],
+                params["v_height"],
+                params["length"],
+                params["v_steps"],
+                seed,
+                params["strength"],
+                neg=params.get("negative_prompt"),
+                cfg=params.get("v_cfg", 3.0),
+            )
+            pid = comfy_post("/prompt", {"prompt": wf, "client_id": job["id"]})["prompt_id"]
+            job["logs"].append(f"图生视频已提交 prompt_id={pid}")
+            item, secs = wait_for_output(pid, "22", job=job)
+            fname, meta = pull(item, f"{job['id']}_vid")
+            job["video"] = {"file": fname, "seconds": round(secs, 1), **meta}
+            job["logs"].append(f"图生视频完成 {round(secs, 1)}s -> {fname}")
+        else:
+            cur_input_name = name
+            total_secs = 0.0
+            for seg_idx in range(segments):
+                if job.get("state") == "cancelled":
+                    raise InterruptedError("任务已被用户取消")
+                job["logs"].append(f"🎬 开始生成第 {seg_idx + 1}/{segments} 段视频...")
+                wf = wf_video(
+                    prompt,
+                    cur_input_name,
+                    params["v_width"],
+                    params["v_height"],
+                    params["length"],
+                    params["v_steps"],
+                    seed + seg_idx,
+                    params["strength"],
+                    neg=params.get("negative_prompt"),
+                    cfg=params.get("v_cfg", 3.0),
+                )
+                pid = comfy_post("/prompt", {"prompt": wf, "client_id": job["id"]})["prompt_id"]
+                item, secs = wait_for_output(pid, "22", job=job)
+                total_secs += secs
+                seg_fname, _ = pull(item, f"{job['id']}_seg{seg_idx}")
+                seg_path = os.path.join(OUTPUT_DIR, seg_fname)
+                temp_segs.append(seg_path)
+                job["logs"].append(f"✅ 第 {seg_idx + 1}/{segments} 段完成 ({round(secs, 1)}s)")
+
+                if seg_idx < segments - 1:
+                    next_frame_name = f"chain_{job['id']}_{seg_idx}.png"
+                    next_frame_path = os.path.join(COMFY_INPUT_DIR, next_frame_name)
+                    extract_last_frame_png(seg_path, next_frame_path)
+                    temp_inputs.append(next_frame_path)
+                    cur_input_name = next_frame_name
+
+            final_fname = f"{job['id']}_vid.mp4"
+            final_path = os.path.join(OUTPUT_DIR, final_fname)
+            job["logs"].append(f"🔗 正在无缝拼接 {segments} 段视频...")
+            c_meta = concat_mp4_segments(temp_segs, final_path, fps=24)
+            fname = final_fname
+            job["video"] = {"file": final_fname, "seconds": round(total_secs, 1), **c_meta}
+            job["logs"].append(f"🎉 长视频拼接完成：总时长 {c_meta.get('duration')}s ({c_meta.get('frame_count')} 帧) -> {final_fname}")
 
         # 如果开启了自动生成 GIF 动图
         if params.get("auto_gif"):
@@ -1781,6 +1882,9 @@ def stage_video(job, prompt, params, seed, ref):
                 job["logs"].append(f"动图 GIF 导出完成 -> {gif_name}")
     finally:
         unstage(name, temp)
+        for tp in temp_inputs + temp_segs:
+            if os.path.isfile(tp):
+                safe_remove_file(tp, retries=2)
 
 
 def run_job(job):
@@ -2184,6 +2288,58 @@ def is_local_client(handler):
     return True
 
 
+THUMB_DIR = os.path.join(OUTPUT_DIR, ".thumbs")
+THUMB_ALLOWED_WIDTHS = (320, 480, 720, 800)
+
+
+def _normalize_thumb_width(raw_w, default=480):
+    try:
+        w = int(raw_w)
+    except (TypeError, ValueError):
+        return default
+    for bucket in THUMB_ALLOWED_WIDTHS:
+        if w <= bucket:
+            return bucket
+    return THUMB_ALLOWED_WIDTHS[-1]
+
+
+def get_or_create_webp_thumb(src_path, cache_stem, max_w=480, quality=82):
+    """生成并持久化缓存 WebP 缩略图（原子写入，并发安全），大幅降低公网/FRP 带宽占用。"""
+    if not os.path.isfile(src_path):
+        return None
+    os.makedirs(THUMB_DIR, exist_ok=True)
+    safe_stem = re.sub(r"[^a-zA-Z0-9._-]", "_", cache_stem)
+    thumb_path = os.path.join(THUMB_DIR, f"{safe_stem}_w{max_w}.webp")
+    try:
+        src_mtime = os.path.getmtime(src_path)
+        if os.path.isfile(thumb_path) and os.path.getmtime(thumb_path) >= src_mtime:
+            return thumb_path
+        from PIL import Image
+        with Image.open(src_path) as im:
+            if im.mode not in ("RGB", "RGBA"):
+                im = im.convert("RGB")
+            im.thumbnail((max_w, max_w * 2), Image.Resampling.LANCZOS)
+            tmp_path = f"{thumb_path}.{threading.get_ident()}.tmp"
+            im.save(tmp_path, format="WEBP", quality=quality, method=4)
+            os.replace(tmp_path, thumb_path)
+        return thumb_path
+    except Exception:
+        return None
+
+
+def cleanup_thumbs_for(filename):
+    if not os.path.isdir(THUMB_DIR):
+        return
+    stem = os.path.splitext(os.path.basename(filename))[0]
+    prefix = re.sub(r"[^a-zA-Z0-9._-]", "_", stem) + "_w"
+    try:
+        for fn in os.listdir(THUMB_DIR):
+            if fn.startswith(prefix) and fn.endswith(".webp"):
+                safe_remove_file(os.path.join(THUMB_DIR, fn), retries=2)
+    except OSError:
+        pass
+
+
 def safe_remove_file(filepath, retries=5, delay=0.25):
     """安全删除文件，带垃圾回收与多次重试，化解 Windows [WinError 32] 句柄占用问题"""
     import gc
@@ -2238,29 +2394,99 @@ class Handler(BaseHTTPRequestHandler):
         except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
             pass
 
-    def send_blob(self, code, blob, ctype):
+    def send_blob(self, code, blob, ctype, extra_headers=None):
         try:
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(blob)))
+            if extra_headers:
+                for k, v in extra_headers:
+                    self.send_header(k, v)
             self.end_headers()
             self.wfile.write(blob)
         except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
             pass
 
+    def send_file_cached(self, full_path, ctype, cache_control="private, max-age=604800, immutable"):
+        try:
+            st = os.stat(full_path)
+        except OSError:
+            self.send_json(404, {"error": "not found"})
+            return
+        etag = f'"{int(st.st_mtime)}-{st.st_size}"'
+        inm = (self.headers.get("If-None-Match") or "").strip()
+        if inm == etag:
+            try:
+                self.send_response(304)
+                self.send_header("ETag", etag)
+                self.send_header("Cache-Control", cache_control)
+                self.end_headers()
+            except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
+                pass
+            return
+        with open(full_path, "rb") as f:
+            data = f.read()
+        self.send_blob(200, data, ctype, extra_headers=[
+            ("ETag", etag),
+            ("Cache-Control", cache_control),
+        ])
+
     def do_GET(self):
-        path = urllib.parse.urlparse(self.path).path
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
         if path in ("/", "/index.html"):
             with open(os.path.join(HERE, "index.html"), "rb") as f:
                 self.send_blob(200, f.read(), "text/html; charset=utf-8")
         elif path in ("/gallery", "/gallery.html"):
             with open(os.path.join(HERE, "gallery.html"), "rb") as f:
                 self.send_blob(200, f.read(), "text/html; charset=utf-8")
+        elif path.startswith("/api/thumb/"):
+            user = _require_user(self)
+            if not user:
+                return
+            name = os.path.basename(urllib.parse.unquote(path[len("/api/thumb/"):]))
+            if not name or ".." in name:
+                self.send_json(400, {"error": "非法文件名"})
+                return
+            if user.get("role") != "admin" and get_file_owner(name) != user.get("username"):
+                self.send_json(403, {"error": "无权访问其他用户的作品"})
+                return
+            full = os.path.join(OUTPUT_DIR, name)
+            if not os.path.isfile(full):
+                self.send_json(404, {"error": "not found"})
+                return
+            q = urllib.parse.parse_qs(parsed.query)
+            max_w = _normalize_thumb_width((q.get("w") or ["480"])[0], default=480)
+            stem = os.path.splitext(name)[0]
+            thumb_path = get_or_create_webp_thumb(full, stem, max_w=max_w, quality=82)
+            if thumb_path and os.path.isfile(thumb_path):
+                self.send_file_cached(thumb_path, "image/webp", "private, max-age=604800, immutable")
+            else:
+                ctype = mimetypes.guess_type(name)[0] or "application/octet-stream"
+                self.send_file_cached(full, ctype, "private, max-age=604800, immutable")
+        elif path.startswith("/api/showcase/thumb/"):
+            name = os.path.basename(urllib.parse.unquote(path[len("/api/showcase/thumb/"):]))
+            if not name or ".." in name:
+                self.send_json(400, {"error": "非法文件名"})
+                return
+            full = os.path.join(HERE, "static", "showcase", name)
+            if not os.path.isfile(full):
+                self.send_json(404, {"error": "not found"})
+                return
+            q = urllib.parse.parse_qs(parsed.query)
+            max_w = _normalize_thumb_width((q.get("w") or ["720"])[0], default=720)
+            stem = "showcase_" + os.path.splitext(name)[0]
+            thumb_path = get_or_create_webp_thumb(full, stem, max_w=max_w, quality=84)
+            if thumb_path and os.path.isfile(thumb_path):
+                self.send_file_cached(thumb_path, "image/webp", "public, max-age=604800, immutable")
+            else:
+                ctype = mimetypes.guess_type(name)[0] or "image/png"
+                self.send_file_cached(full, ctype, "public, max-age=604800, immutable")
         elif path.startswith("/outputs/"):
             user = _require_user(self)
             if not user:
                 return
-            name = os.path.basename(path)
+            name = os.path.basename(urllib.parse.unquote(path))
             if user.get("role") != "admin" and get_file_owner(name) != user.get("username"):
                 self.send_json(403, {"error": "无权访问其他用户的作品"})
                 return
@@ -2269,8 +2495,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(404, {"error": "not found"})
                 return
             ctype = mimetypes.guess_type(name)[0] or "application/octet-stream"
-            with open(full, "rb") as f:
-                self.send_blob(200, f.read(), ctype)
+            self.send_file_cached(full, ctype, "private, max-age=604800, immutable")
         elif path.startswith("/uploads/"):
             name = os.path.basename(path)
             full = os.path.join(UPLOAD_DIR, name)
@@ -2278,8 +2503,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(404, {"error": "not found"})
                 return
             ctype = mimetypes.guess_type(name)[0] or "application/octet-stream"
-            with open(full, "rb") as f:
-                self.send_blob(200, f.read(), ctype)
+            self.send_file_cached(full, ctype, "private, max-age=86400")
         elif path.startswith("/assets/"):
             rel_path = path[len("/assets/"):].replace("\\", "/")
             if ".." in rel_path:
@@ -2290,8 +2514,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(404, {"error": "not found"})
                 return
             ctype = mimetypes.guess_type(full)[0] or "application/octet-stream"
-            with open(full, "rb") as f:
-                self.send_blob(200, f.read(), ctype)
+            self.send_file_cached(full, ctype, "public, max-age=86400")
         elif path.startswith("/static/"):
             rel_path = path[len("/static/"):].replace("\\", "/").lstrip("/")
             if ".." in rel_path or not rel_path:
@@ -2333,7 +2556,17 @@ class Handler(BaseHTTPRequestHandler):
             ctype = mimetypes.guess_type(found_img)[0] or "image/jpeg"
             self.send_blob(200, blob, ctype)
         elif path == "/api/showcase":
-            self.send_json(200, [item for item in SHOWCASE_ITEMS if os.path.isfile(os.path.join(HERE, item["url"].lstrip("/")))])
+            items = []
+            for item in SHOWCASE_ITEMS:
+                rel = item["url"].lstrip("/")
+                if os.path.isfile(os.path.join(HERE, rel)):
+                    fn = os.path.basename(rel)
+                    items.append({
+                        **item,
+                        "url": f"/api/showcase/thumb/{urllib.parse.quote(fn)}?w=720",
+                        "original_url": item["url"],
+                    })
+            self.send_json(200, items)
         elif path == "/api/auth/me":
             u = _get_current_user(self)
             user_info = None
@@ -2680,6 +2913,7 @@ class Handler(BaseHTTPRequestHandler):
         spec_meta = os.path.join(OUTPUT_DIR, f"{file}.meta.json")
         if os.path.isfile(spec_meta):
             safe_remove_file(spec_meta, retries=2)
+        cleanup_thumbs_for(file)
         return True, 200, "", file
 
     def handle_auth_register(self, body):
@@ -3000,6 +3234,7 @@ class Handler(BaseHTTPRequestHandler):
                 "v_width": int(body.get("v_width", 768)),
                 "v_height": int(body.get("v_height", 512)),
                 "length": int(body.get("length", 49)),
+                "video_segments": max(1, min(6, int(body.get("video_segments") or 1))),
                 "v_steps": int(body.get("v_steps", 20)),
                 "v_cfg": float(body.get("v_cfg", 3.0)),
                 "denoise": min(1.0, max(0.1, float(body.get("denoise", 0.50)))),
