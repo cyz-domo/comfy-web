@@ -997,9 +997,21 @@ function renderHeroStage(job) {
       <video src="${fileUrl}" controls autoplay loop muted playsinline style="max-width:100%;max-height:600px;border-radius:8px;box-shadow:0 8px 30px rgba(0,0,0,0.5);display:block;margin:auto;"></video>
     `;
   } else {
+    // 主展示台使用 800w WebP 缩略大图秒显（画质足够 600px 舞台清晰展示），下载与灯箱查看仍走原始无损 PNG
+    const heroPreviewUrl = isGif ? fileUrl : `/api/thumb/${encodeURIComponent(output.file)}?w=800`;
     $("hero-result-view").innerHTML = `
-      <img src="${fileUrl}" alt="生成产物" id="hero-img-el" />
+      <img src="${heroPreviewUrl}" alt="生成产物" id="hero-img-el" decoding="async" title="点击查看大图原图" style="cursor:zoom-in" />
     `;
+    const heroImg = $("hero-img-el");
+    if (heroImg) {
+      heroImg.onerror = () => {
+        if (heroImg.src !== fileUrl) heroImg.src = fileUrl;
+      };
+      heroImg.onclick = () => {
+        const idx = galleryData.findIndex(g => g.file === output.file);
+        if (idx >= 0) openGalleryLightbox(idx);
+      };
+    }
   }
 
   $("hero-type-badge").textContent = isVideo ? "🎬 视频" : (isGif ? "🎞️ 动图" : "🎨 图片");
