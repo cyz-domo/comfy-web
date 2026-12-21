@@ -267,7 +267,6 @@ HAND_FIX_NEG_TAGS = (
     "(fused fingers:1.2), (too many fingers:1.2), (missing fingers:1.2), malformed hands"
 )
 HAND_EMBEDDING_CANDIDATES = (
-    "bad-hands-5",
     "ng_deepnegative_v1_75t",
     "easynegative",
     "fastnegativev2",
@@ -386,18 +385,15 @@ PROMPT_STYLES = {
     },
     "danbooru": {
         "name": "Danbooru 动漫二创 (Anime Tags)",
-        "desc": "专为二次元动漫与角色二创优化，精简高信噪比标签、强化身形曲线权重与服饰分离",
+        "desc": "专为二次元动漫与角色二创优化，词库主编译 + 残差补全 + 标准标签归一化",
         "system": (
-            "You are an expert anime AI prompt engineer outputting standard Danbooru English comma-separated tags for SD 1.5 / SDXL. "
-            "Translate the user's Chinese description faithfully into 14 to 24 concise, standard Danbooru tags using SPACES (never underscores '_'). "
-            "VOCABULARY & RULES: "
-            "1) Always start with '1girl, solo'. "
-            "2) Framing: if lying/full pose/legs/lower body are mentioned, use 'full body, wide shot' (NEVER use 'close-up' or 'close up' as it crops out the lower body!). "
-            "3) Translate the user's ACTUAL pose, scene, and clothing faithfully into concise standard English Danbooru tags (do NOT invent extra poses or nudity not mentioned by the user). "
-            "Never use underscores '_'. Never invent glasses, props, or clothing not mentioned by the user. "
-            "4) NEVER invent clothing, underwear, stockings, hair color, or eye color not mentioned by the user. "
-            "5) Do NOT include 'masterpiece, best quality' and NEVER repeat tags. "
-            "Output ONLY comma-separated English Danbooru tags."
+            "You are a strict Danbooru tag compiler for SD 1.5 anime models. "
+            "Given a Chinese scene description and 'Already extracted tags', output ONLY 5 to 12 ADDITIONAL standard lowercase Danbooru tags (1-3 words each, space-separated, comma-delimited) for details NOT yet covered. "
+            "RULES: "
+            "1) Output ONLY standard Danbooru tags (e.g. 'wind, floating hair, blush, warm lighting, holding flower'). Never write sentences, Chinglish, or phrases over 3 words. "
+            "2) NEVER repeat 'Already extracted tags' or output 'masterpiece, best quality, 1girl, solo'. "
+            "3) NEVER invent glasses, sunglasses, masks, nose tags, nudity, exposed chest, underwear, or poses not explicitly stated in the Chinese input. "
+            "Output ONLY comma-separated tags."
         ),
     },
     "direct": {
@@ -1482,15 +1478,104 @@ DANBOORU_GLOSSARY = [
     (("清晨", "阳光"), "morning, sunlight"),
     (("浴缸",), "bathtub"),
     (("浴衣",), "yukata, japanese clothes, floral print"),
+    (("振袖", "和服"), "kimono, japanese clothes"),
+    (("巫女服",), "miko, hakama"),
+    (("汉服", "襦裙"), "hanfu, chinese clothes"),
+    (("学士服", "学士制服"), "graduation gown"),
+    (("水手服",), "serafuku, school uniform"),
+    (("校服", "制服"), "school uniform"),
     (("花火", "烟花"), "fireworks, night sky"),
-    (("夕阳", "晚霞"), "sunset, warm light"),
+    (("夕阳", "晚霞", "落日"), "sunset, warm light"),
     (("浴袍", "睡袍"), "bathrobe, loose robe, off shoulder, cleavage"),
-    (("吊带", "睡裙", "长裙"), "nightgown, slip dress, spaghetti straps"),
+    (("睡裙",), "nightgown, slip dress"),
+    (("连衣裙",), "dress"),
+    (("吊带",), "spaghetti straps, camisole"),
+    (("长裙",), "long skirt"),
+    (("短裙",), "miniskirt"),
+    (("牛仔短裤", "短裤"), "denim shorts, shorts"),
+    (("长裤",), "pants"),
+    (("连帽衫", "卫衣"), "hoodie"),
+    (("开衫",), "cardigan"),
+    (("围裙",), "apron"),
+    (("睡衣",), "pajamas"),
+    (("草帽",), "straw hat"),
+    (("圆框眼镜", "眼镜"), "glasses, round eyewear"),
+    (("墨镜",), "sunglasses"),
+    (("凉鞋",), "sandals"),
+    (("长筒袜", "过膝袜", "及膝袜"), "thighhighs"),
+    (("耳环",), "earrings"),
     (("露背",), "backless, bare back"),
+    (("露肩", "单肩"), "bare shoulders, off shoulder"),
     (("酒红色",), "burgundy"),
     (("香槟色",), "champagne color, beige"),
+    (("米白", "米白色", "杏色", "暖色", "暖色调"), "beige, cream"),
+    (("驼色", "棕色", "咖啡色"), "brown"),
+    (("浅色",), "light colored, pastel"),
+    (("白色", "纯白"), "white"),
+    (("黑色",), "black"),
+    (("红色", "朱红"), "red"),
+    (("蓝色", "碧蓝", "天蓝"), "blue"),
+    (("粉色", "粉红"), "pink"),
+    (("灰粉", "灰粉色"), "pale pink, dusty pink"),
+    (("金黄", "黄色"), "yellow, golden"),
+    (("浅青", "青色"), "light blue, cyan"),
     (("接地毯", "地毯"), "carpet"),
     (("落地窗",), "floor-to-ceiling window"),
+    (("飘窗", "窗台"), "bay window, window seat, sitting on windowsill"),
+    (("软垫", "坐垫"), "cushion"),
+    (("玻璃窗",), "window"),
+    (("海堤", "防波堤"), "seawall, ocean, horizon"),
+    (("沙滩", "海滩", "海边", "大海", "浪花"), "beach, ocean, waves"),
+    (("电车站台", "站台"), "train station, platform"),
+    (("泳池",), "swimming pool, poolside"),
+    (("灯塔",), "lighthouse"),
+    (("樱花",), "cherry blossoms, sakura"),
+    (("天台", "屋顶"), "rooftop, fence"),
+    (("图书馆", "书架"), "library, bookshelf"),
+    (("透明雨伞", "雨伞"), "umbrella, transparent umbrella"),
+    (("雨珠", "雨滴"), "raindrops, water drop"),
+    (("雨天", "雨夜"), "rain, raining"),
+    (("霓虹",), "neon lights, night"),
+    (("桥", "天桥"), "bridge, city"),
+    (("厨房",), "kitchen"),
+    (("画室", "画架", "画布"), "art studio, easel, canvas"),
+    (("神社", "古寺", "回廊"), "shrine, torii, wooden corridor"),
+    (("庭院", "池塘", "锦鲤"), "japanese garden, pond, koi"),
+    (("枫叶", "红叶"), "autumn leaves, maple leaf"),
+    (("花灯", "灯笼"), "lantern, glowing"),
+    (("小布袋", "手提袋", "布袋"), "handbag, drawstring bag"),
+    (("大衣", "风衣", "外套"), "coat, trench coat"),
+    (("围巾",), "scarf"),
+    (("格纹", "格子"), "plaid"),
+    (("咖啡店", "咖啡馆"), "cafe, outdoor"),
+    (("捧着", "端着", "手握"), "holding, holding cup"),
+    (("拿铁", "热咖啡", "咖啡杯", "热饮"), "coffee, mug, steam"),
+    (("木椅", "长椅", "座椅", "躺椅"), "chair, sitting"),
+    (("微笑", "含笑", "浅笑", "偷笑"), "smile"),
+    (("银杏", "落叶"), "autumn leaves, falling leaves"),
+    (("街灯", "路灯"), "street lamp, lamppost"),
+    (("翻开",), "open book"),
+    (("膝上",), "on lap"),
+    (("诗集", "书本"), "book"),
+    (("游戏手柄", "手柄"), "game controller, holding"),
+    (("纸飞机",), "paper airplane"),
+    (("向日葵",), "sunflower, bouquet"),
+    (("苹果糖",), "candy apple"),
+    (("海鸥",), "seagull"),
+    (("晴空", "蓝天", "积雨云"), "blue sky, clouds"),
+    (("薄雾",), "mist"),
+    (("抱膝", "蜷缩"), "hugging own legs, knees up, curled up"),
+    (("宽松", "大号"), "oversized, loose"),
+    (("赤脚", "光着脚", "赤足", "光脚"), "barefoot"),
+    (("漫步",), "walking"),
+    (("伫立", "站在"), "standing"),
+    (("托腮", "轻抵下巴"), "hand on chin"),
+    (("长发",), "long hair"),
+    (("短发",), "short hair"),
+    (("挽起",), "updo, hair bun"),
+    (("手机",), "smartphone, holding phone"),
+    (("羽绒被", "被窝"), "bed, blanket, pillow"),
+    (("晚风", "海风", "微风", "风吹"), "wind, hair blowing"),
     # 服饰与裸露
     (("毛衣", "针织", "针织衫"), "sweater, ribbed sweater, knitwear"),
     (("暖色", "暖色调", "米白", "杏色"), "beige, cream"),
@@ -1560,6 +1645,13 @@ def extract_danbooru_tags(text):
         if "uncensored" not in matched:
             matched.append("uncensored")
 
+    # 颜色与服饰绑定：避免“灰粉色毛衣”等孤立颜色词漂移到头发上
+    if any(k in text for k in ("灰粉", "粉色", "粉红")) and "毛衣" in text:
+        matched = [t for t in matched if t not in ("pink", "pale pink", "dusty pink")]
+        matched = ["(pink sweater:1.2)", "pale pink sweater", "oversized sweater"] + matched
+    if "软垫" in text or "飘窗" in text:
+        matched = [t for t in matched if t != "sofa"]
+
     return matched
 
 
@@ -1591,13 +1683,20 @@ def translate(text, style="photorealistic", mode="image", job=None, llm_override
 
     body = {
         "model": llm["model"],
-        "temperature": 0.4 if style != "direct" else 0.2,
-        "max_tokens": 110 if mode == "image" else 220,
-        "frequency_penalty": 0.6,
-        "presence_penalty": 0.3,
+        "temperature": 0.1 if style in ("danbooru", "direct") else 0.3,
+        "max_tokens": 75 if style == "danbooru" else (110 if mode == "image" else 220),
+        "frequency_penalty": 0.1,
+        "presence_penalty": 0.05,
         "messages": [
             {"role": "system", "content": system_prompt},
-            {"role": "user", "content": f"User Concept:\n{text}{aspect_hint}"},
+            {
+                "role": "user",
+                "content": (
+                    f"User Concept:\n{text}\nAlready extracted tags (do NOT repeat): {', '.join(extract_danbooru_tags(text))}{aspect_hint}"
+                    if style == "danbooru" and mode == "image"
+                    else f"User Concept:\n{text}{aspect_hint}"
+                ),
+            },
         ],
     }
     hdrs = {
@@ -1624,6 +1723,8 @@ def translate(text, style="photorealistic", mode="image", job=None, llm_override
             return text, False, "LLM 返回空内容"
         if mode == "image":
             cleaned = cleaned.replace("_", " ")
+            # 清理残留中文字符，避免混入 CLIP 编码
+            cleaned = re.sub(r"[\u4e00-\u9fff]+", "", cleaned)
             cleaned = re.sub(r"\b(no clothes|without clothes|no clothing)\b", "nude, completely nude, naked", cleaned, flags=re.I)
             if not any(k in text for k in ("纹身", "刺青", "tattoo")):
                 cleaned = re.sub(r",?\s*\b(tattoo light|tattoo)\b", "", cleaned, flags=re.I).strip(" ,")
@@ -1631,6 +1732,23 @@ def translate(text, style="photorealistic", mode="image", job=None, llm_override
                 cleaned = re.sub(r",?\s*\b(sunglasses|glasses)\b", "", cleaned, flags=re.I).strip(" ,")
             if not any(k in text for k in ("嘴", "唇", "口", "舌")):
                 cleaned = re.sub(r",?\s*\b(lip stretching|exquisite lips|split lips|thick lips|lip \w+)\b", "", cleaned, flags=re.I).strip(" ,")
+            if not any(k in text for k in ("长鼻", "大鼻", "鸟嘴", "鼻")):
+                cleaned = re.sub(r",?\s*[^,]*\bnose\b[^,]*", "", cleaned, flags=re.I).strip(" ,")
+            if not any(k in text for k in ("毛皮", "狐", "兽", "毛茸茸", "兽耳")):
+                cleaned = re.sub(r",?\s*[^,]*\bfur\b[^,]*", "", cleaned, flags=re.I).strip(" ,")
+            if not any(k in text for k in ("内衣", "内裤", "胸罩", "文胸", "走光", "掀起", "蕾丝")):
+                cleaned = re.sub(r",?\s*[^,]*\b(underwear|bra|panties)\b[^,]*", "", cleaned, flags=re.I).strip(" ,")
+            if not any(k in text for k in ("客厅", "沙发", "室内", "房间", "居家", "宅家")):
+                cleaned = re.sub(r",?\s*\bliving room\b", "", cleaned, flags=re.I).strip(" ,")
+            if not any(k in text for k in ("口红", "唇膏")):
+                cleaned = re.sub(r",?\s*[^,]*\blipstick\b[^,]*", "", cleaned, flags=re.I).strip(" ,")
+            cleaned = re.sub(r",?\s*\b(little head|small head|long neck|shallow beauty|half closing eye|lit up brightly)\b", "", cleaned, flags=re.I).strip(" ,")
+            if not any(k in text for k in ("露", "裸", "乳", "胸", "抹胸", "比基尼", "性感", "走光")):
+                cleaned = re.sub(r",?\s*[^,]*\b(chest exposed|half clothed|undressing|cleavage|topless)\b[^,]*", "", cleaned, flags=re.I).strip(" ,")
+            if not any(k in text for k in ("口罩", "面具", "面罩", "蒙面", "口球", "胶带")):
+                cleaned = re.sub(r",?\s*\b(face mask|mouth mask|surgical mask|gas mask|ball gag|tape gag|covered mouth|mask|gag)\b", "", cleaned, flags=re.I).strip(" ,")
+            if any(w in text for w in ("和服", "浴衣", "yukata", "kimono")):
+                cleaned = re.sub(r",?\s*\b(fabric flower )?bathrobe\b", "", cleaned, flags=re.I).strip(" ,")
             if "抹胸" not in text:
                 cleaned = re.sub(r",?\s*\btube top\b", "", cleaned, flags=re.I).strip(" ,")
             if not any(w in text for w in ("和服", "浴衣", "kimono")):
@@ -1657,8 +1775,13 @@ def translate(text, style="photorealistic", mode="image", job=None, llm_override
             if any(k in text for k in ("车", "后座")) and "沙发" not in text:
                 cleaned = re.sub(r",?\s*\b(living room|white sofa|sofa)\b", "", cleaned, flags=re.I).strip(" ,")
 
-            # 将确定性词表提取的标准标签前置（保证进入 77 Token 高优先级区）
-            core_tags = extract_danbooru_tags(text)
+            # 仅 Danbooru 动漫模式走确定性词表前置与 3 词标签归一化；写实/直译模式保留自然语言句式
+            if style == "danbooru":
+                core_tags = extract_danbooru_tags(text)
+            else:
+                core_tags = []
+                # 修复写实模式下偶发的裸权重语法 word:1.20 -> (word:1.20)
+                cleaned = re.sub(r"(?<![(\w])([a-zA-Z][a-zA-Z\s-]{2,35}:\d+\.\d+)(?!\))", r"(\1)", cleaned)
             has_garment = any(g in text for g in ("抹胸", "裙", "丝", "袜", "jk", "JK", "比基尼", "女仆", "兔女郎", "内衣"))
             if any(k in text for k in ("不穿", "没穿", "全裸", "裸体", "赤裸")) and not has_garment:
                 clothing_re = re.compile(r"\b(skirt|dress|shirt|blouse|panties|underwear|bra|bikini|swimsuit|thighhighs|stockings|pantyhose|collar|jacket|coat|robe|clothes|clothing|outfit)\b", re.I)
@@ -1670,6 +1793,45 @@ def translate(text, style="photorealistic", mode="image", job=None, llm_override
                 llm_tags = [t for t in llm_tags if not re.match(r"^(completely )?(naked|nude)$", t, re.I)]
             if any(k in text for k in ("插入", "阴茎", "肉棒", "做爱", "性交", "抽插", "撞击", "后入", "女上位", "口交", "乳交")):
                 llm_tags = [t for t in llm_tags if t.lower() != "solo"]
+
+            # 过滤 3B 模型生成的超长乱码短语并归一化常见中式/非标标签
+            norm_map = {
+                "viewing camera": "looking at viewer",
+                "looking towards camera": "looking at viewer",
+                "camel coat": "brown coat",
+                "retro street lamps": "street lamp",
+                "street lamps": "street lamp",
+                "golden leaves in back": "autumn leaves",
+                "evening sunset": "sunset",
+                "orange sunset": "sunset",
+                "nitelight": "night, glowing",
+                "eyeglass": "glasses",
+                "eyeglasses": "glasses",
+                "black silk long stocking": "black thighhighs",
+                "black long stockings": "black thighhighs",
+                "black long socks": "black thighhighs",
+                "underware": "underwear",
+            }
+            normalized_llm = []
+            for t in llm_tags:
+                tl = t.lower().strip()
+                if re.search(r"\b(sunny side up|one point five|r heart|red grain|niaggets|hyakuyuki|liedown|floatin|lookingatviewer)\b", tl):
+                    continue
+                if tl == "robe" and not any(k in text for k in ("袍", "浴袍", "睡袍")):
+                    continue
+                if tl == "watering" and not any(k in text for k in ("浇水", "浇花")):
+                    continue
+                if tl in norm_map:
+                    for nt in norm_map[tl].split(","):
+                        nt = nt.strip()
+                        if nt:
+                            normalized_llm.append(nt)
+                    continue
+                if len(tl.split()) <= 3 or style != "danbooru":
+                    normalized_llm.append(t)
+            if not any(k in text for k in ("裤", "牛仔")):
+                normalized_llm = [t for t in normalized_llm if not re.search(r"\b(white pants|pants|shorts)\b", t, re.I)]
+            llm_tags = normalized_llm
 
             # 合并：确定性标准标签在前 + LLM 补充的细节在后（去重并限制总长度防稀释）
             seen_tags = set()
