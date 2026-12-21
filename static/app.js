@@ -349,7 +349,13 @@ $("btn-optimize-prompt").onclick = async () => {
 
     $("prompt-en").value = finalEn;
     $("prompt-en").style.borderColor = "var(--primary)";
+    if (res.ok && res.used) {
+      showToast("提示词润色翻译完成，已填入英文框", "success");
+    } else if (!res.error) {
+      showToast("未启用 LLM，已保留原文", "warn");
+    }
   } catch (err) {
+    showToast("润色翻译失败：" + err.message, "error");
     alert("润色请求失败：" + err.message);
   } finally {
     btn.disabled = false;
@@ -3462,9 +3468,11 @@ $("anime-btn-compile").onclick = async () => {
     $("anime-prompt-en").value = finalTags;
     st.textContent = "✅ 编译完成！已转为精准 Danbooru 标签。";
     st.className = "hint ok";
+    showToast("Danbooru 提示词编译完成，可直接生成", "success");
   } catch (err) {
     st.textContent = "❌ 编译失败：" + err.message;
     st.className = "hint warn";
+    showToast("编译失败：" + err.message, "error");
   } finally {
     btn.disabled = false;
     txt.textContent = "编译为 Danbooru 提示词";
