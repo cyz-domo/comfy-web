@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ComfyWeb Studio · 画廊</title>
+  <link rel="stylesheet" href="/static/gallery.css">
+</head>
+<body>
+  <!-- 顶部导航与筛选栏 -->
+  <header class="gal-header">
+    <div class="gal-header-left">
+      <a class="gal-back-btn" href="/" title="返回 ComfyWeb Studio 工作台">
+        <span aria-hidden="true">←</span>
+        <span>工作台</span>
+      </a>
+      <div class="gal-brand">
+        <h1 class="gal-brand-title">作品画廊</h1>
+        <span class="gal-count-badge" id="gal-count">0</span>
+      </div>
+    </div>
+
+    <div class="gal-header-center">
+      <div class="gal-search-wrap">
+        <span class="gal-search-icon" aria-hidden="true">⌕</span>
+        <input type="text" id="gal-search" aria-label="搜索作品" placeholder="搜索提示词、模型、Seed 或 ID" autocomplete="off">
+        <button class="gal-search-clear" id="gal-search-clear" type="button" title="清空搜索" aria-label="清空搜索" hidden>×</button>
+      </div>
+    </div>
+
+    <div class="gal-header-right">
+      <div class="gal-pills" id="gal-type-filters" role="group" aria-label="按媒体类型筛选">
+        <button class="gal-pill active" type="button" data-type="all">全部</button>
+        <button class="gal-pill" type="button" data-type="image">图片</button>
+        <button class="gal-pill" type="button" data-type="video">视频</button>
+        <button class="gal-pill" type="button" data-type="gif">GIF</button>
+      </div>
+
+      <select class="gal-select" id="gal-sort" aria-label="排序方式" title="排序方式">
+        <option value="newest">最新</option>
+        <option value="resolution">分辨率</option>
+        <option value="fastest">耗时</option>
+      </select>
+
+      <div class="gal-pills" id="gal-layout-toggle" role="group" aria-label="切换布局">
+        <button class="gal-pill active" type="button" data-layout="masonry">瀑布流</button>
+        <button class="gal-pill" type="button" data-layout="grid">网格</button>
+      </div>
+
+      <button class="gal-icon-btn" id="gal-open-folder" type="button" title="在本地文件管理器中打开 outputs 目录">目录</button>
+      <button class="gal-icon-btn" id="gal-batch-toggle" type="button" title="批量管理">批量</button>
+      <button class="gal-icon-btn" id="gal-refresh" type="button" title="刷新图库" aria-label="刷新图库">刷新</button>
+    </div>
+  </header>
+
+  <!-- 批量管理悬浮操作栏 -->
+  <div class="gal-batch-bar" id="gal-batch-bar" hidden>
+    <div class="gal-batch-left">
+      <span class="gal-batch-count" id="gal-batch-count">已选 0 项</span>
+      <span class="gal-batch-tip">Shift 连续多选</span>
+    </div>
+    <div class="gal-batch-actions">
+      <button class="gal-batch-btn" id="batch-select-all" type="button">全选</button>
+      <button class="gal-batch-btn" id="batch-invert" type="button">反选</button>
+      <button class="gal-batch-btn" id="batch-clear" type="button">清空</button>
+      <button class="gal-batch-btn primary" id="batch-download" type="button">打包下载</button>
+      <button class="gal-batch-btn danger" id="batch-delete" type="button">删除所选</button>
+      <button class="gal-batch-btn" id="batch-done" type="button">完成</button>
+    </div>
+  </div>
+
+  <!-- 主展示区 -->
+  <main class="gal-main">
+    <div class="gal-empty" id="gal-empty" hidden>
+      <p id="gal-empty-text">暂无符合条件的作品</p>
+    </div>
+    <div class="gal-showcase layout-masonry" id="gal-showcase"></div>
+  </main>
+
+  <!-- 沉浸式大图查看器 -->
+  <div class="viewer-overlay" id="viewer-overlay" hidden tabindex="-1" role="dialog" aria-modal="true" aria-label="大图查看器">
+    <div class="viewer-topbar">
+      <div class="viewer-top-left">
+        <span class="viewer-index" id="viewer-index">1 / 1</span>
+        <span class="viewer-meta-pill" id="viewer-res-pill">--</span>
+        <span class="viewer-meta-pill" id="viewer-time-pill">--</span>
+        <span class="viewer-meta-pill model" id="viewer-model-pill">--</span>
+      </div>
+
+      <div class="viewer-zoom-bar" id="viewer-zoom-bar">
+        <button class="v-btn" id="v-zoom-out" type="button" title="缩小 (-)" aria-label="缩小">−</button>
+        <span class="v-zoom-label" id="v-zoom-label" title="当前缩放比例">100%</span>
+        <button class="v-btn" id="v-zoom-in" type="button" title="放大 (+)" aria-label="放大">+</button>
+        <button class="v-btn text" id="v-zoom-fit" type="button" title="适应屏幕 (0)">适应</button>
+        <button class="v-btn text" id="v-zoom-1to1" type="button" title="1:1 原始像素 (1)">1:1</button>
+      </div>
+
+      <div class="viewer-top-right">
+        <button class="v-btn text primary" id="v-reuse-btn" type="button" title="复用参数并跳转工作台生图 (R)">复用参数生图</button>
+        <button class="v-btn text" id="v-toggle-info" type="button" title="生成参数 (I)">参数</button>
+        <button class="v-btn text" id="v-fullscreen" type="button" title="全屏 (F)">全屏</button>
+        <a class="v-btn text" id="v-download" href="#" download title="下载原文件">下载</a>
+        <button class="v-btn close" id="v-close" type="button" title="关闭 (Esc)" aria-label="关闭">×</button>
+      </div>
+    </div>
+
+    <div class="viewer-body">
+      <div class="viewer-stage" id="viewer-stage">
+        <div class="viewer-canvas" id="viewer-canvas">
+          <img id="viewer-img" alt="作品大图预览" draggable="false" hidden>
+          <video id="viewer-video" controls loop playsinline hidden></video>
+        </div>
+
+        <button class="viewer-nav prev" id="v-prev" type="button" title="上一张 (←)" aria-label="上一张">‹</button>
+        <button class="viewer-nav next" id="v-next" type="button" title="下一张 (→)" aria-label="下一张">›</button>
+
+        <div class="viewer-hint-badge" id="viewer-hint-badge">
+          滚轮缩放 · 拖拽平移 · 双击放大 · ←/→ 切换
+        </div>
+
+        <div class="viewer-minimap" id="viewer-minimap" hidden>
+          <img id="minimap-img" alt="缩略图导航" draggable="false">
+          <div class="minimap-rect" id="minimap-rect"></div>
+        </div>
+      </div>
+
+      <aside class="viewer-info-panel collapsed" id="viewer-info-panel" aria-label="生成参数">
+        <div class="info-section">
+          <div class="info-title">生成参数</div>
+          <div class="info-kv-grid" id="v-info-kv"></div>
+        </div>
+
+        <div class="info-section">
+          <div class="info-head-row">
+            <span class="info-title">中文提示词</span>
+            <button class="info-copy-btn" type="button" data-copy="raw">复制</button>
+          </div>
+          <pre class="info-prompt-box" id="v-info-raw"></pre>
+        </div>
+
+        <div class="info-section">
+          <div class="info-head-row">
+            <span class="info-title">英文提示词</span>
+            <button class="info-copy-btn" type="button" data-copy="en">复制</button>
+          </div>
+          <pre class="info-prompt-box en" id="v-info-en"></pre>
+        </div>
+
+        <div class="info-section" id="v-info-neg-wrap">
+          <div class="info-head-row">
+            <span class="info-title">反向提示词</span>
+            <button class="info-copy-btn" type="button" data-copy="neg">复制</button>
+          </div>
+          <pre class="info-prompt-box neg" id="v-info-neg"></pre>
+        </div>
+
+        <div class="info-actions">
+          <button class="info-primary-btn" id="v-info-reuse-btn" type="button">复用参数前往工作台生图</button>
+          <button class="info-danger-btn" id="v-delete-btn" type="button">删除作品</button>
+        </div>
+      </aside>
+    </div>
+
+    <div class="viewer-filmstrip" id="viewer-filmstrip"></div>
+  </div>
+
+  <div class="gal-toast" id="gal-toast" role="status" aria-live="polite"></div>
+
+  <script src="/static/gallery.js"></script>
+</body>
+</html>

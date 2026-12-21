@@ -1,5 +1,7 @@
 # User sensitive config & credentials
 config.json
+users.json
+sessions.json
 .env
 
 # Generated media outputs & caches

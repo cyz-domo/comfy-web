@@ -5,11 +5,15 @@
 """
 
 import concurrent.futures
+import hashlib
+import hmac
+import http.cookies
 import json
 import mimetypes
 import os
 import queue
 import re
+import secrets
 import subprocess
 import sys
 import threading
@@ -253,9 +257,62 @@ def monitor_loop():
 CJK = re.compile(r"[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]")
 
 DEFAULT_NEG_IMAGE = (
-    "watermark, text, blurry, low quality, jpeg artifacts, deformed, extra limbs, "
-    "bad anatomy, bad hands, missing fingers, poorly drawn face, disfigured, mutated"
+    "watermark, text, blurry, low quality, worst quality, jpeg artifacts, deformed, extra limbs, "
+    "bad anatomy, (bad hands:1.3), (mutated hands and fingers:1.3), (extra fingers:1.3), "
+    "(fused fingers:1.2), (too many fingers:1.2), (missing fingers:1.2), malformed hands, "
+    "poorly drawn hands, poorly drawn face, disfigured, mutated"
 )
+HAND_FIX_NEG_TAGS = (
+    "(bad hands:1.3), (mutated hands and fingers:1.3), (extra fingers:1.3), "
+    "(fused fingers:1.2), (too many fingers:1.2), (missing fingers:1.2), malformed hands"
+)
+HAND_EMBEDDING_CANDIDATES = (
+    "bad-hands-5",
+    "ng_deepnegative_v1_75t",
+    "easynegative",
+    "fastnegativev2",
+    "bad_prompt_version2",
+)
+
+
+def detect_hand_negative_embeddings(ckpt_name=""):
+    """扫描 ComfyUI/models/embeddings/，自动发现已安装的 SD 1.5 手部与通用负面 Embedding"""
+    if re.search(r"xl|pony|illustrious|noob|wai|animagine", ckpt_name or "", re.I):
+        return []
+    comfy_dir = (CONFIG.get("comfy_dir") or resolve_comfy_dir()).replace("\\", "/")
+    emb_dir = os.path.join(comfy_dir, "models", "embeddings")
+    if not os.path.isdir(emb_dir):
+        return []
+    found = []
+    valid_exts = (".pt", ".safetensors", ".bin")
+    try:
+        files = os.listdir(emb_dir)
+    except OSError:
+        return []
+    stem_map = {}
+    for f in files:
+        base, ext = os.path.splitext(f)
+        if ext.lower() in valid_exts:
+            stem_map[base.lower()] = base
+    for cand in HAND_EMBEDDING_CANDIDATES:
+        if cand in stem_map:
+            found.append(f"embedding:{stem_map[cand]}")
+    return found
+
+
+def enhance_negative_for_hands(negative, ckpt_name=""):
+    """为生图负面提示词补充加权防崩手约束，并自动挂载已安装的本地手部 Embedding"""
+    neg = (negative or "").strip() or DEFAULT_NEG_IMAGE
+    neg_low = neg.lower()
+    extras = []
+    for emb in detect_hand_negative_embeddings(ckpt_name):
+        if emb.lower() not in neg_low:
+            extras.append(emb)
+    if "mutated hands" not in neg_low and "extra fingers" not in neg_low:
+        extras.append(HAND_FIX_NEG_TAGS)
+    if extras:
+        neg = f"{', '.join(extras)}, {neg}"
+    return neg
 DEFAULT_NEG_VIDEO = (
     "low quality, worst quality, deformed, distorted, disfigured, motion smear, "
     "motion artifacts, fused fingers, bad anatomy, weird hand, ugly, jerky motion, flickering"
@@ -331,16 +388,16 @@ PROMPT_STYLES = {
         "name": "Danbooru 动漫二创 (Anime Tags)",
         "desc": "专为二次元动漫与角色二创优化，精简高信噪比标签、强化身形曲线权重与服饰分离",
         "system": (
-            "You are an expert anime AI prompt engineer specializing in Danbooru tags for Illustrious-XL, NoobAI-XL, and SDXL anime models. "
-            "Convert the user's Chinese scene/pose/outfit/mood into a CONCISE, high-signal list of 22 to 34 Danbooru English comma-separated tags (NEVER output 50+ bloated tags, as CLIP dilutes them). "
-            "CRITICAL RULES: "
-            "1) Tag order & body-shape priority: [1girl, solo, framing] -> [physique & silhouette with weights e.g. (hourglass figure:1.2), (narrow waist:1.15), (wide hips:1.15), (thick thighs:1.15), (large breasts:1.15)] -> [exact pose & expression e.g. lying on sofa, parted lips, bedroom eyes] -> [outfit tags ONLY if the user specifies clothing; if the user says no clothes/nude, output 'nude, completely nude, naked' and NEVER add any clothing, underwear, panties, bra, shirt, blouse, collar, or thighhighs] -> [2-4 concise setting/lighting tags]. "
-            "2) Always use '1girl, solo' (never 'one girl'). "
-            "3) NEVER output contradictory or conflicting tags: do NOT mix 'bare legs' with 'pantyhose'/'thighhighs'; do NOT mix 'midriff' with 'high-waisted skirt'; do NOT use 'full body' when leaning/sitting against furniture where feet are cropped. "
-            "4) Concrete colors & contrast: NEVER use vague color phrases like 'warm-colored' or 'cool-colored'; always convert them to specific Danbooru color tags (e.g. apricot, peach, coral, terracotta, lavender). Keep outfit colors distinct from the background/furniture (e.g. on a white sofa, NEVER invent white skirts or white thighhighs that blend into the couch). "
-            "5) Garment accuracy: for strapless/tube tops (抹胸), always output 'strapless, tube top, bare shoulders, collarbone' (never 'exposed shoulder'). NEVER invent a new hair color or eye color unless explicitly requested by the user. "
-            "6) Do NOT include 'masterpiece, best quality' (they are added separately). "
-            "Output ONLY comma-separated Danbooru tags. No explanations, prose, markdown, or quotes."
+            "You are an expert anime AI prompt engineer outputting standard Danbooru English comma-separated tags for SD 1.5 / SDXL. "
+            "Translate the user's Chinese description faithfully into 14 to 24 concise, standard Danbooru tags using SPACES (never underscores '_'). "
+            "VOCABULARY & RULES: "
+            "1) Always start with '1girl, solo'. "
+            "2) Framing: if lying/full pose/legs/lower body are mentioned, use 'full body, wide shot' (NEVER use 'close-up' or 'close up' as it crops out the lower body!). "
+            "3) Translate the user's ACTUAL pose, scene, and clothing faithfully into concise standard English Danbooru tags (do NOT invent extra poses or nudity not mentioned by the user). "
+            "Never use underscores '_'. Never invent glasses, props, or clothing not mentioned by the user. "
+            "4) NEVER invent clothing, underwear, stockings, hair color, or eye color not mentioned by the user. "
+            "5) Do NOT include 'masterpiece, best quality' and NEVER repeat tags. "
+            "Output ONLY comma-separated English Danbooru tags."
         ),
     },
     "direct": {
@@ -391,6 +448,7 @@ def get_lms_exe():
         if p == "lms" or os.path.isfile(p):
             return p
     return None
+
 
 
 def lmstudio_status():
@@ -500,6 +558,23 @@ def find_lightning_lora():
     return None
 
 
+def find_upscale_model():
+    """查找本地 ComfyUI/models/upscale_models 下的 AI 超分模型"""
+    comfy_dir = CONFIG.get("comfy_dir") or resolve_comfy_dir()
+    up_dir = os.path.join(comfy_dir.replace("\\", "/"), "models", "upscale_models")
+    candidates = []
+    if os.path.isdir(up_dir):
+        for root, _, files in os.walk(up_dir):
+            for f in files:
+                if f.lower().endswith((".pth", ".safetensors", ".pt")):
+                    rel = os.path.relpath(os.path.join(root, f), up_dir).replace("\\", "/")
+                    candidates.append(rel)
+    for c in candidates:
+        if "ultrasharp" in c.lower():
+            return c
+    return candidates[0] if candidates else None
+
+
 def wf_image(
     prompt,
     width,
@@ -519,8 +594,8 @@ def wf_image(
     upscale_1080p=False,
 ):
     """init=None 走纯文生图；init 给了 ComfyUI input 目录里的文件名则走以图生图。支持自定义底模、采样器、SDXL-Lightning 蒸馏加速及可选角色 LoRA。"""
-    negative = neg.strip() if neg and neg.strip() else DEFAULT_NEG_IMAGE
     ckpt = (checkpoint or "").strip() or CONFIG["image_checkpoint"]
+    negative = enhance_negative_for_hands(neg, ckpt)
 
     nodes = {
         "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": ckpt}},
@@ -616,10 +691,16 @@ def wf_image(
             up_w = 1080 if (height / max(width, 1)) >= 1.65 else max(64, round(1920 * width / height / 8) * 8)
         else:
             up_w, up_h = 1440, 1440
+        up_src = ["6", 0]
+        up_model = find_upscale_model()
+        if up_model:
+            nodes["13"] = {"class_type": "UpscaleModelLoader", "inputs": {"model_name": up_model}}
+            nodes["14"] = {"class_type": "ImageUpscaleWithModel", "inputs": {"upscale_model": ["13", 0], "image": ["6", 0]}}
+            up_src = ["14", 0]
         nodes["12"] = {
             "class_type": "ImageScale",
             "inputs": {
-                "image": ["6", 0],
+                "image": up_src,
                 "upscale_method": "lanczos",
                 "width": up_w,
                 "height": up_h,
@@ -707,9 +788,11 @@ def convert_mp4_to_gif(video_filename, job_meta=None, max_dim=480, target_fps=12
         logger.error(f"无法加载 av / PIL 动图组件: {e}")
         return None
 
+
     src_path = os.path.join(OUTPUT_DIR, video_filename)
     if not os.path.isfile(src_path):
         return None
+
 
     base_name = os.path.splitext(video_filename)[0]
     gif_filename = (base_name[:-4] + "_anim.gif") if base_name.endswith("_vid") else (base_name + ".gif")
@@ -740,6 +823,7 @@ def convert_mp4_to_gif(video_filename, job_meta=None, max_dim=480, target_fps=12
 
         if not frames:
             return None
+
 
         frames[0].save(
             dst_path,
@@ -780,6 +864,7 @@ def convert_mp4_to_gif(video_filename, job_meta=None, max_dim=480, target_fps=12
     except Exception as e:
         logger.error(f"转换 GIF 异常: {e}")
         return None
+
     finally:
         if container is not None:
             try:
@@ -872,8 +957,8 @@ def walk_images(root, limit=60):
     return [{"abs": f, "name": n, "subfolder": s} for _, f, n, s in found[:limit]]
 
 
-def list_presets(source):
-    """列出能直接选来当参考图/首帧的现成图片。"""
+def list_presets(source, viewer=None):
+    """列出能直接选来当参考图/首帧的现成图片，ours 目录按当前登录用户隔离。"""
     root_map = {
         "ours": OUTPUT_DIR,
         "uploads": UPLOAD_DIR,
@@ -881,7 +966,11 @@ def list_presets(source):
         "output": os.path.join(CONFIG["comfy_dir"].replace("\\", "/"), "output"),
     }
     root = root_map.get(source, OUTPUT_DIR)
-    return [{"source": source, "name": it["name"], "subfolder": it["subfolder"]} for it in walk_images(root)]
+    items = walk_images(root)
+    if source == "ours" and viewer:
+        vname = viewer.get("username")
+        items = [it for it in items if get_file_owner(os.path.basename(it["name"])) == vname]
+    return [{"source": source, "name": it["name"], "subfolder": it["subfolder"]} for it in items]
 
 
 def save_job_meta(job):
@@ -898,6 +987,7 @@ def save_job_meta(job):
 
         meta_data = {
             "id": jid,
+            "owner": job.get("owner") or "admin",
             "mode": job.get("mode"),
             "prompt_raw": job.get("prompt_raw", ""),
             "prompt_en": job.get("prompt_en", ""),
@@ -1032,11 +1122,20 @@ def get_file_metadata(fn):
     return {}
 
 
-def list_gallery(limit=100):
-    """列出 outputs/ 目录下的所有生成产物，包含元信息，按修改时间倒序。"""
+def get_file_owner(fn):
+    meta = get_file_metadata(fn)
+    return meta.get("owner") or "admin"
+
+
+def list_gallery(limit=100, viewer=None, filter_owner=None):
+    """列出 outputs/ 目录下的生成产物，按当前登录用户做数据隔离，按修改时间倒序。"""
+    if not viewer:
+        return []
     found = []
     if not os.path.exists(OUTPUT_DIR):
         return []
+    is_admin = viewer.get("role") == "admin"
+    viewer_name = viewer.get("username")
     for fn in os.listdir(OUTPUT_DIR):
         ext = os.path.splitext(fn)[1].lower()
         if ext not in (".png", ".jpg", ".jpeg", ".webp", ".mp4", ".gif"):
@@ -1051,6 +1150,18 @@ def list_gallery(limit=100):
             continue
         item_type = "video" if ext == ".mp4" else ("gif" if ext == ".gif" else "image")
         meta = get_file_metadata(fn)
+        owner = meta.get("owner") or "admin"
+        if is_admin:
+            if filter_owner == "__all__":
+                pass
+            elif filter_owner:
+                if owner != filter_owner:
+                    continue
+            elif owner != viewer_name:
+                continue
+        else:
+            if owner != viewer_name:
+                continue
         img_info = meta.get("image") if isinstance(meta.get("image"), dict) else {}
         vid_info = meta.get("video") if isinstance(meta.get("video"), dict) else {}
         secs = meta.get("seconds")
@@ -1076,6 +1187,7 @@ def list_gallery(limit=100):
 
         found.append({
             "file": fn,
+            "owner": owner,
             "type": item_type,
             "size": st.st_size,
             "mtime": st.st_mtime,
@@ -1271,6 +1383,130 @@ def parse_multipart(blob, boundary):
 
 # ---------- 中文 -> 英文提示词工程 ----------
 
+# 中文成人/姿势/场景/服饰 -> 标准 Danbooru 确定性词表（按匹配优先级分组）
+DANBOORU_GLOSSARY = [
+    # 互动与主体（最优先，确保不与 solo 冲突）
+    (("后入", "从身后", "半跪", "跪趴", "趴着"), "1girl, 1boy, hetero, doggystyle, from behind, all fours, kneeling"),
+    (("女上位", "骑乘"), "1girl, 1boy, hetero, cowgirl position, straddling, sitting on top"),
+    (("口交", "口活", "含住"), "1girl, 1boy, hetero, fellatio, oral, penis"),
+    (("乳交", "夹住"), "1girl, 1boy, hetero, paizuri, breasts, penis"),
+    (("插入", "挺入", "阴茎", "肉棒", "做爱", "性交", "抽插", "撞击"), "1girl, 1boy, hetero, pov, (vaginal:1.2), (penetration:1.2), (penis:1.15), sex"),
+    # 姿势与视角
+    (("仰卧", "平躺", "躺在"), "lying, on back"),
+    (("侧躺",), "lying, on side"),
+    (("双腿并拢", "并拢"), "legs together"),
+    (("张开双腿", "双腿张开", "开腿"), "spread legs"),
+    (("抬起双腿", "抬腿"), "legs up"),
+    (("M字", "m字"), "m legs"),
+    (("正面朝向镜头", "正面", "看着镜头"), "looking at viewer, facing viewer"),
+    (("侧面", "侧视角", "侧身"), "from side, side view"),
+    (("回头", "回眸"), "looking back"),
+    (("全身",), "full body"),
+    # 场景与环境
+    (("游艇", "甲板"), "yacht, boat deck, ocean, sunlight"),
+    (("白沙发", "白色大沙发", "白色沙发"), "white sofa, living room"),
+    (("沙发",), "sofa"),
+    (("床",), "bed, bedroom, white sheets"),
+    (("车", "后座"), "car interior, backseat"),
+    (("浴室", "淋浴"), "bathroom, shower, steam, wet"),
+    (("温泉",), "onsen, hot spring, steam"),
+    (("办公室",), "office"),
+    (("教室",), "classroom"),
+    (("跪坐",), "kneeling, seiza"),
+    (("前倾", "微微前倾"), "leaning forward"),
+    (("坐在", "坐着"), "sitting"),
+    (("赤足", "光脚"), "barefoot"),
+    (("望向镜头", "看着镜头", "看向镜头"), "looking at viewer"),
+    (("深夜", "夜晚", "月色", "月光"), "night, moonlight"),
+    (("白衬衫", "衬衫"), "white shirt, collared shirt"),
+    (("解开", "纽扣"), "unbuttoned, open shirt"),
+    (("半透明", "隐约透出"), "see-through, translucent"),
+    (("蕾丝",), "lace, lace bra"),
+    (("百叶窗",), "venetian blinds, window shadow"),
+    (("清晨", "阳光"), "morning, sunlight"),
+    (("浴缸",), "bathtub"),
+    (("浴衣",), "yukata, japanese clothes, floral print"),
+    (("花火", "烟花"), "fireworks, night sky"),
+    (("夕阳", "晚霞"), "sunset, warm light"),
+    (("浴袍", "睡袍"), "bathrobe, loose robe, off shoulder, cleavage"),
+    (("吊带", "睡裙", "长裙"), "nightgown, slip dress, spaghetti straps"),
+    (("露背",), "backless, bare back"),
+    (("酒红色",), "burgundy"),
+    (("香槟色",), "champagne color, beige"),
+    (("接地毯", "地毯"), "carpet"),
+    (("落地窗",), "floor-to-ceiling window"),
+    # 服饰与裸露
+    (("毛衣", "针织", "针织衫"), "sweater, ribbed sweater, knitwear"),
+    (("暖色", "暖色调", "米白", "杏色"), "beige, cream"),
+    (("抹胸",), "tube top, strapless, cleavage"),
+    (("掀起", "掀开"), "skirt lift"),
+    (("JK", "jk", "百褶裙"), "pleated skirt, serafuku"),
+    (("白丝", "白色丝袜"), "white thighhighs"),
+    (("黑丝", "黑色丝袜"), "black pantyhose"),
+    (("渔网袜",), "fishnets"),
+    (("蕾丝内衣", "情趣内衣"), "lace lingerie"),
+    (("比基尼",), "bikini"),
+    (("兔女郎",), "playboy bunny, leotard"),
+    (("女仆",), "maid, maid headdress"),
+    (("湿身", "湿透"), "wet, see-through"),
+    (("上身裸", "裸露上身"), "topless, bare breasts, nipples"),
+    (("下身裸", "不穿内裤"), "bottomless"),
+    # 身体与细节
+    (("D罩杯", "d罩杯", "巨乳", "大胸", "丰满"), "large breasts, perky breasts, cleavage"),
+    (("C罩杯", "c罩杯", "中等"), "medium breasts, perky breasts"),
+    (("坚挺", "没有下垂", "挺立"), "perky breasts, firm breasts, erect nipples, nipples"),
+    (("小腹", "马甲线", "纤细"), "flat stomach, narrow waist, curvy"),
+    (("翘臀", "丰臀", "身体曲线"), "wide hips, curvy, hourglass figure"),
+    # 成人细节与表情
+    (("阴道", "私处", "下体", "小穴"), "pussy"),
+    (("内射", "填满"), "creampie, cum in pussy"),
+    (("溢出", "喷涌", "精液", "射精"), "cum, cum overflow, dripping"),
+    (("颜射",), "facial, cum on face"),
+    (("潮吹", "喷水"), "squirting, female ejaculation"),
+    (("浪叫", "呻吟", "娇喘"), "open mouth, moaning, blush"),
+    (("高潮", "阿黑颜"), "ahegao, orgasm, rolling eyes"),
+    (("汗水", "香汗", "潮红"), "sweat, blush, flushed"),
+]
+
+
+def extract_danbooru_tags(text):
+    """从中文提示词中确定性提取标准 Danbooru 标签，并处理互斥冲突"""
+    matched = []
+    for keywords, tags_str in DANBOORU_GLOSSARY:
+        if any(k in text for k in keywords):
+            for t in tags_str.split(","):
+                t = t.strip()
+                if t and t not in matched:
+                    matched.append(t)
+
+    has_garment = any(g in text for g in ("抹胸", "裙", "丝", "袜", "jk", "JK", "比基尼", "女仆", "兔女郎", "内衣"))
+    has_nude_words = any(k in text for k in ("不穿", "没穿", "全裸", "裸体", "赤裸"))
+    if has_nude_words and not has_garment:
+        matched = ["(nude:1.25)", "(completely nude:1.25)", "naked"] + matched
+    elif has_nude_words and has_garment:
+        # 既有“不穿”又有特定服饰（如白丝/JK裙/抹胸），按半裸/下身裸露处理，避免完全全裸覆盖服饰
+        if "抹胸" in text and "bottomless" not in matched:
+            matched.append("bottomless")
+        elif "topless" not in matched and "抹胸" not in text:
+            matched = ["topless", "bare breasts", "nipples"] + matched
+
+    if any(k in text for k in ("后入", "从身后", "半跪", "跪趴", "趴着")):
+        matched = [t for t in matched if t not in ("lying", "on back", "spread legs")]
+
+    if any(k in text for k in ("插入", "阴茎", "肉棒", "做爱", "性交", "抽插", "撞击", "后入", "女上位", "口交", "乳交")):
+        matched = [t for t in matched if t != "solo"]
+
+    if any(k in text for k in ("侧面", "侧视角", "侧身")):
+        # 侧面视角时移除正后方/第一人称视角词，避免把镜头锁死在正后方看不到侧面与胸部
+        matched = [t for t in matched if t not in ("pov", "from behind")]
+
+    if any(k in text for k in ("不穿", "没穿", "全裸", "裸体", "插入", "阴道", "精液", "溢出", "后入", "潮吹")):
+        if "uncensored" not in matched:
+            matched.append("uncensored")
+
+    return matched
+
+
 def translate(text, style="photorealistic", mode="image", job=None, llm_override=None, aspect=None):
     """返回 (英文提示词, 是否经过 LLM 改写, 错误信息)。不可用时原样透传。"""
     llm = llm_override or CONFIG["llm"]
@@ -1299,7 +1535,10 @@ def translate(text, style="photorealistic", mode="image", job=None, llm_override
 
     body = {
         "model": llm["model"],
-        "temperature": 0.6 if style != "direct" else 0.2,
+        "temperature": 0.4 if style != "direct" else 0.2,
+        "max_tokens": 110 if mode == "image" else 220,
+        "frequency_penalty": 0.6,
+        "presence_penalty": 0.3,
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": f"User Concept:\n{text}{aspect_hint}"},
@@ -1309,11 +1548,84 @@ def translate(text, style="photorealistic", mode="image", job=None, llm_override
         "Authorization": f"Bearer {llm['api_key']}",
     }
     try:
-        data = http_json(llm["base_url"] + "/chat/completions", body, headers=hdrs, timeout=60)
+        try:
+            data = http_json(llm["base_url"] + "/chat/completions", body, headers=hdrs, timeout=60)
+        except Exception as conn_err:
+            # 若配置为本地 LM Studio (127.0.0.1:1234) 且未启动/已休眠，自动拉起后重试一次
+            if "127.0.0.1:1234" in llm.get("base_url", "") and ("10061" in str(conn_err) or "refused" in str(conn_err).lower()):
+                if job is not None:
+                    job["logs"].append("检测到本地 LM Studio 未运行，正在自动拉起翻译模型 (纯CPU)...")
+                st_res = lmstudio_start()
+                if st_res.get("ok"):
+                    data = http_json(llm["base_url"] + "/chat/completions", body, headers=hdrs, timeout=60)
+                else:
+                    raise conn_err
+            else:
+                raise conn_err
         out = data["choices"][0]["message"]["content"].strip()
         cleaned = clean_llm_output(out)
         if not cleaned:
             return text, False, "LLM 返回空内容"
+        if mode == "image":
+            cleaned = cleaned.replace("_", " ")
+            cleaned = re.sub(r"\b(no clothes|without clothes|no clothing)\b", "nude, completely nude, naked", cleaned, flags=re.I)
+            if not any(k in text for k in ("纹身", "刺青", "tattoo")):
+                cleaned = re.sub(r",?\s*\b(tattoo light|tattoo)\b", "", cleaned, flags=re.I).strip(" ,")
+            if not any(k in text for k in ("眼镜", "墨镜", "glasses")):
+                cleaned = re.sub(r",?\s*\b(sunglasses|glasses)\b", "", cleaned, flags=re.I).strip(" ,")
+            if not any(k in text for k in ("嘴", "唇", "口", "舌")):
+                cleaned = re.sub(r",?\s*\b(lip stretching|exquisite lips|split lips|thick lips|lip \w+)\b", "", cleaned, flags=re.I).strip(" ,")
+            if "抹胸" not in text:
+                cleaned = re.sub(r",?\s*\btube top\b", "", cleaned, flags=re.I).strip(" ,")
+            if not any(w in text for w in ("和服", "浴衣", "kimono")):
+                cleaned = re.sub(r",?\s*\b(?:green\s+)?j[qk]\s*(?:skirt|kimono)\b", "", cleaned, flags=re.I).strip(" ,")
+                cleaned = re.sub(r",?\s*\bkimono\b", "", cleaned, flags=re.I).strip(" ,")
+            if any(k in text for k in ("并拢",)) and "交叉" not in text:
+                cleaned = re.sub(r",?\s*\bcrossed legs\b", "", cleaned, flags=re.I).strip(" ,")
+            if not any(k in text for k in ("躺", "卧", "趴")):
+                cleaned = re.sub(r",?\s*\b(lying pose|lying on back|lying|lieing)\b", "", cleaned, flags=re.I).strip(" ,")
+            if not any(k in text for k in ("特写", "近景")):
+                cleaned = re.sub(r",?\s*\b(eye closeup|close-up|closeup)\b", "", cleaned, flags=re.I).strip(" ,")
+            if not any(k in text for k in ("后入", "从身后", "半跪", "跪趴", "趴着")):
+                cleaned = re.sub(r",?\s*\b(doggystyle|all fours|rear entry)\b", "", cleaned, flags=re.I).strip(" ,")
+            if not any(k in text for k in ("不穿", "没穿", "全裸", "裸体", "赤裸", "裸露")):
+                cleaned = re.sub(r",?\s*\b(completely nudet?|completely naked|naked|nude)\b", "", cleaned, flags=re.I).strip(" ,")
+            if not any(k in text for k in ("浪叫", "呻吟", "娇喘")):
+                cleaned = re.sub(r",?\s*\bmoaning\b", "", cleaned, flags=re.I).strip(" ,")
+            if any(k in text for k in ("深夜", "夜晚", "月色", "月光")):
+                cleaned = re.sub(r",?\s*\bsunlight\b", "", cleaned, flags=re.I).strip(" ,")
+            if any(k in text for k in ("后入", "从身后", "半跪", "跪趴", "趴着")):
+                cleaned = re.sub(r",?\s*\b(lying on back|lying|on back|spread legs)\b", "", cleaned, flags=re.I).strip(" ,")
+            if "沙发" in text and not any(k in text for k in ("车", "后座")):
+                cleaned = re.sub(r",?\s*\b(car interior|backseat)\b", "", cleaned, flags=re.I).strip(" ,")
+            if any(k in text for k in ("车", "后座")) and "沙发" not in text:
+                cleaned = re.sub(r",?\s*\b(living room|white sofa|sofa)\b", "", cleaned, flags=re.I).strip(" ,")
+
+            # 将确定性词表提取的标准标签前置（保证进入 77 Token 高优先级区）
+            core_tags = extract_danbooru_tags(text)
+            has_garment = any(g in text for g in ("抹胸", "裙", "丝", "袜", "jk", "JK", "比基尼", "女仆", "兔女郎", "内衣"))
+            if any(k in text for k in ("不穿", "没穿", "全裸", "裸体", "赤裸")) and not has_garment:
+                clothing_re = re.compile(r"\b(skirt|dress|shirt|blouse|panties|underwear|bra|bikini|swimsuit|thighhighs|stockings|pantyhose|collar|jacket|coat|robe|clothes|clothing|outfit)\b", re.I)
+                llm_tags = [t.strip() for t in cleaned.split(",") if t.strip() and not clothing_re.search(t)]
+            else:
+                llm_tags = [t.strip() for t in cleaned.split(",") if t.strip()]
+
+            if "抹胸" in text:
+                llm_tags = [t for t in llm_tags if not re.match(r"^(completely )?(naked|nude)$", t, re.I)]
+            if any(k in text for k in ("插入", "阴茎", "肉棒", "做爱", "性交", "抽插", "撞击", "后入", "女上位", "口交", "乳交")):
+                llm_tags = [t for t in llm_tags if t.lower() != "solo"]
+
+            # 合并：确定性标准标签在前 + LLM 补充的细节在后（去重并限制总长度防稀释）
+            seen_tags = set()
+            merged = []
+            for t in core_tags + llm_tags:
+                low = t.lower()
+                if t and low not in seen_tags:
+                    seen_tags.add(low)
+                    merged.append(t)
+                if len(merged) >= 30:
+                    break
+            cleaned = ", ".join(merged)
         return cleaned, True, ""
     except Exception as e:
         err = f"{e}"
@@ -1541,8 +1853,10 @@ def serialize_job(job, position=None):
     """格式化任务对象，附带排队位次与状态"""
     if not job:
         return None
+
     return {
         "id": job["id"],
+        "owner": job.get("owner") or "admin",
         "mode": job.get("mode", "image"),
         "prompt_raw": job.get("prompt_raw", ""),
         "prompt_en": job.get("prompt_en", ""),
@@ -1562,11 +1876,17 @@ def serialize_job(job, position=None):
     }
 
 
-def get_queue_info():
-    """获取当前生成队列全局状态：正在执行的任务、排队中任务列表及最近完成任务"""
+def get_queue_info(viewer=None):
+    """获取当前生成队列状态：仅返回当前登录用户自己的工作台任务（管理员看全量请走画廊筛选）"""
+    vname = viewer.get("username") if viewer else None
+    def _visible(j):
+        if not viewer:
+            return False
+        return (j.get("owner") or "admin") == vname
+
     with LOCK:
         running = None
-        if CURRENT_JOB_ID and CURRENT_JOB_ID in JOBS:
+        if CURRENT_JOB_ID and CURRENT_JOB_ID in JOBS and _visible(JOBS[CURRENT_JOB_ID]):
             running = serialize_job(JOBS[CURRENT_JOB_ID], position=0)
 
         queued = []
@@ -1574,12 +1894,13 @@ def get_queue_info():
         for jid in list(JOB_QUEUE.queue):
             j = JOBS.get(jid)
             if j and j.get("state") == "queued":
-                queued.append(serialize_job(j, position=pos))
+                if _visible(j):
+                    queued.append(serialize_job(j, position=pos))
                 pos += 1
 
         recent = [
             serialize_job(j) for j in JOBS.values()
-            if j.get("state") in ("done", "error", "cancelled")
+            if j.get("state") in ("done", "error", "cancelled") and _visible(j)
         ]
         recent.sort(key=lambda x: x.get("finished_at") or 0, reverse=True)
 
@@ -1645,10 +1966,11 @@ def queue_worker():
             time.sleep(0.5)
 
 
-def new_job(mode, prompt, params, ref, prompt_en="", style="photorealistic"):
+def new_job(mode, prompt, params, ref, prompt_en="", style="photorealistic", owner="admin"):
     jid = uuid.uuid4().hex[:12]
     job = {
         "id": jid,
+        "owner": owner or "admin",
         "mode": mode,
         "prompt_raw": prompt,
         "prompt_en": prompt_en,
@@ -1667,6 +1989,178 @@ def new_job(mode, prompt, params, ref, prompt_en="", style="photorealistic"):
         JOBS[jid] = job
     JOB_QUEUE.put(jid)
     return jid
+
+
+USERS_PATH = os.path.join(HERE, "users.json")
+SESSIONS_PATH = os.path.join(HERE, "sessions.json")
+AUTH_LOCK = threading.Lock()
+SESSIONS = {}  # token_sha256 -> {"username": str, "role": str, "exp": float}
+LOGIN_FAILS = {}  # (ip, username) -> {"count": int, "until": float}
+SESSION_TTL = 7 * 24 * 3600
+
+SHOWCASE_ITEMS = [
+    {
+        "title": "日光窗边 · 二次元少女",
+        "model": "Meina_V10_baked_VAE (SD 1.5)",
+        "style": "Danbooru 二创 · 4x-UltraSharp 超分",
+        "size": "1280×1920",
+        "url": "/static/showcase/demo_miku_window.png",
+    },
+    {
+        "title": "自然光人像 · 写实摄影",
+        "model": "majicmixRealistic_v7 (SD 1.5)",
+        "style": "写实摄影 · 20 步",
+        "size": "512×768",
+        "url": "/static/showcase/demo_realistic.png",
+    },
+    {
+        "title": "夜色灯笼 · 动漫立绘",
+        "model": "Meina_V10_baked_VAE (SD 1.5)",
+        "style": "二次元动漫 · 20 步",
+        "size": "512×768",
+        "url": "/static/showcase/demo_anime_night.png",
+    },
+    {
+        "title": "蓝焰微光 · 极速出图",
+        "model": "Meina_V10 + LCM-LoRA",
+        "style": "LCM 极速 · 6 步 (~4.5s)",
+        "size": "512×768",
+        "url": "/static/showcase/demo_anime_glow.png",
+    },
+]
+
+
+def _hash_password(password, salt_hex=None):
+    salt = bytes.fromhex(salt_hex) if salt_hex else secrets.token_bytes(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 100000)
+    return f"{salt.hex()}:{dk.hex()}"
+
+
+def _verify_password(password, stored):
+    try:
+        salt_hex, dk_hex = stored.split(":", 1)
+        expected = _hash_password(password, salt_hex).split(":", 1)[1]
+        return hmac.compare_digest(expected, dk_hex)
+    except Exception:
+        return False
+
+
+def _load_users():
+    if os.path.isfile(USERS_PATH):
+        try:
+            with open(USERS_PATH, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if isinstance(data, dict) and data:
+                    return data
+        except Exception:
+            pass
+    default_admin_pw = os.environ.get("COMFYWEB_ADMIN_PASS", "admin123")
+    users = {
+        "admin": {
+            "username": "admin",
+            "password_hash": _hash_password(default_admin_pw),
+            "role": "admin",
+            "created_at": time.time(),
+        }
+    }
+    _save_users(users)
+    return users
+
+
+def _save_users(users):
+    with open(USERS_PATH, "w", encoding="utf-8") as f:
+        json.dump(users, f, ensure_ascii=False, indent=2)
+
+
+def _hash_token(token):
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def _load_sessions():
+    global SESSIONS
+    if os.path.isfile(SESSIONS_PATH):
+        try:
+            with open(SESSIONS_PATH, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                now = time.time()
+                if isinstance(data, dict):
+                    SESSIONS = {k: v for k, v in data.items() if isinstance(v, dict) and v.get("exp", 0) > now}
+                    return
+        except Exception:
+            pass
+    SESSIONS = {}
+
+
+def _save_sessions():
+    try:
+        now = time.time()
+        clean = {k: v for k, v in SESSIONS.items() if v.get("exp", 0) > now}
+        with open(SESSIONS_PATH, "w", encoding="utf-8") as f:
+            json.dump(clean, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+
+
+def _cookie_header(handler, value, max_age):
+    is_https = (handler.headers.get("X-Forwarded-Proto") or "").lower() == "https"
+    sec = "; Secure" if is_https else ""
+    return ("Set-Cookie", f"comfyweb_sid={value}; Path=/; HttpOnly; SameSite=Lax{sec}; Max-Age={max_age}")
+
+
+def _create_session(username, role):
+    token = secrets.token_urlsafe(32)
+    th = _hash_token(token)
+    with AUTH_LOCK:
+        SESSIONS[th] = {"username": username, "role": role, "exp": time.time() + SESSION_TTL}
+        _save_sessions()
+    return token
+
+
+def _get_current_user(handler):
+    raw_cookie = handler.headers.get("Cookie") or ""
+    if not raw_cookie:
+        return None
+    try:
+        c = http.cookies.SimpleCookie()
+        c.load(raw_cookie)
+        morsel = c.get("comfyweb_sid")
+        token = morsel.value if morsel else ""
+    except Exception:
+        token = ""
+    if not token:
+        return None
+    th = _hash_token(token)
+    with AUTH_LOCK:
+        sess = SESSIONS.get(th)
+        if not sess:
+            return None
+        if sess["exp"] < time.time():
+            SESSIONS.pop(th, None)
+            _save_sessions()
+            return None
+        return {"username": sess["username"], "role": sess["role"], "token_hash": th}
+
+
+def _require_user(handler):
+    u = _get_current_user(handler)
+    if not u:
+        handler.send_json(401, {"error": "请先注册并登录账户后再使用工作台"})
+        return None
+    return u
+
+
+def _require_admin(handler):
+    u = _require_user(handler)
+    if not u:
+        return None
+    if u.get("role") != "admin":
+        handler.send_json(403, {"error": "仅管理员有权访问该功能"})
+        return None
+    return u
+
+
+_load_users()
+_load_sessions()
 
 
 def is_local_client(handler):
@@ -1728,11 +2222,16 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
 
-    def send_json(self, code, obj):
+    def send_json(self, code, obj, extra_headers=None):
         blob = json.dumps(obj, ensure_ascii=False).encode()
         try:
             self.send_response(code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+            self.send_header("Pragma", "no-cache")
+            if extra_headers:
+                for k, v in extra_headers:
+                    self.send_header(k, v)
             self.send_header("Content-Length", str(len(blob)))
             self.end_headers()
             self.wfile.write(blob)
@@ -1754,8 +2253,17 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/", "/index.html"):
             with open(os.path.join(HERE, "index.html"), "rb") as f:
                 self.send_blob(200, f.read(), "text/html; charset=utf-8")
+        elif path in ("/gallery", "/gallery.html"):
+            with open(os.path.join(HERE, "gallery.html"), "rb") as f:
+                self.send_blob(200, f.read(), "text/html; charset=utf-8")
         elif path.startswith("/outputs/"):
+            user = _require_user(self)
+            if not user:
+                return
             name = os.path.basename(path)
+            if user.get("role") != "admin" and get_file_owner(name) != user.get("username"):
+                self.send_json(403, {"error": "无权访问其他用户的作品"})
+                return
             full = os.path.join(OUTPUT_DIR, name)
             if not os.path.isfile(full):
                 self.send_json(404, {"error": "not found"})
@@ -1824,7 +2332,39 @@ class Handler(BaseHTTPRequestHandler):
                 blob = f.read()
             ctype = mimetypes.guess_type(found_img)[0] or "image/jpeg"
             self.send_blob(200, blob, ctype)
+        elif path == "/api/showcase":
+            self.send_json(200, [item for item in SHOWCASE_ITEMS if os.path.isfile(os.path.join(HERE, item["url"].lstrip("/")))])
+        elif path == "/api/auth/me":
+            u = _get_current_user(self)
+            user_info = None
+            if u:
+                with AUTH_LOCK:
+                    users = _load_users()
+                    rec = users.get(u["username"], {})
+                user_info = {
+                    "username": u["username"],
+                    "role": u["role"],
+                    "nickname": rec.get("nickname", ""),
+                }
+            self.send_json(200, {
+                "authenticated": bool(u),
+                "user": user_info,
+            })
+        elif path == "/api/auth/users":
+            u = _require_admin(self)
+            if not u:
+                return
+            with AUTH_LOCK:
+                users = _load_users()
+            items = [
+                {"username": v["username"], "role": v.get("role", "user"), "created_at": v.get("created_at", 0)}
+                for v in users.values()
+            ]
+            items.sort(key=lambda x: (0 if x["role"] == "admin" else 1, x["username"]))
+            self.send_json(200, items)
         elif path == "/api/status":
+            u = _get_current_user(self)
+            llm_info = llm_view() if (u and u.get("role") == "admin") else {"enabled": bool(CONFIG["llm"].get("enabled")), "ready": llm_ready()}
             try:
                 st = comfy_get("/system_stats", timeout=5)
                 dev = (st.get("devices") or [{}])[0]
@@ -1834,7 +2374,8 @@ class Handler(BaseHTTPRequestHandler):
                         "comfy": True,
                         "gpu": dev.get("name"),
                         "vram_gb": round((dev.get("vram_total") or 0) / 1024**3, 1),
-                        "llm": llm_view(),
+                        "llm": llm_info,
+                        "user": {"username": u["username"], "role": u["role"]} if u else None,
                         "is_local": is_local_client(self),
                         "models": {
                             "image": CONFIG["image_checkpoint"],
@@ -1843,18 +2384,28 @@ class Handler(BaseHTTPRequestHandler):
                     },
                 )
             except Exception as e:
-                self.send_json(200, {"comfy": False, "error": str(e), "llm": llm_view(), "is_local": is_local_client(self)})
+                self.send_json(200, {"comfy": False, "error": str(e), "llm": llm_info, "user": {"username": u["username"], "role": u["role"]} if u else None, "is_local": is_local_client(self)})
         elif path == "/api/settings":
+            if not _require_admin(self):
+                return
             self.send_json(200, llm_view())
         elif path == "/api/presets":
+            u = _require_user(self)
+            if not u:
+                return
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             source = (q.get("source") or ["ours"])[0]
             if source not in ("ours", "uploads", "input", "output"):
                 self.send_json(400, {"error": "source 只能是 ours / uploads / input / output"})
                 return
-            self.send_json(200, list_presets(source))
+            self.send_json(200, list_presets(source, viewer=u))
         elif path == "/api/gallery":
-            self.send_json(200, list_gallery())
+            u = _require_user(self)
+            if not u:
+                return
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            filter_owner = (q.get("owner") or [""])[0].strip() or None
+            self.send_json(200, list_gallery(viewer=u, filter_owner=filter_owner))
         elif path == "/api/monitor":
             self.send_json(200, SYSTEM_METRICS)
         elif path == "/api/styles":
@@ -1864,12 +2415,18 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/lmstudio/status":
             self.send_json(200, lmstudio_status())
         elif path == "/api/preview":
+            u = _require_user(self)
+            if not u:
+                return
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             ref = {
                 "source": (q.get("source") or [""])[0],
                 "name": (q.get("name") or [""])[0],
                 "subfolder": (q.get("subfolder") or [""])[0],
             }
+            if ref["source"] == "ours" and u.get("role") != "admin" and get_file_owner(os.path.basename(ref["name"])) != u.get("username"):
+                self.send_json(403, {"error": "无权访问其他用户的作品"})
+                return
             try:
                 blob = ref_blob(ref)
             except Exception as e:
@@ -1878,12 +2435,21 @@ class Handler(BaseHTTPRequestHandler):
             ctype = mimetypes.guess_type(ref["name"])[0] or "image/png"
             self.send_blob(200, blob, ctype)
         elif path == "/api/queue":
-            self.send_json(200, get_queue_info())
+            u = _require_user(self)
+            if not u:
+                return
+            self.send_json(200, get_queue_info(viewer=u))
         elif path.startswith("/api/jobs/"):
+            u = _require_user(self)
+            if not u:
+                return
             jid = path.rsplit("/", 1)[-1]
             with LOCK:
                 job = JOBS.get(jid)
                 if job:
+                    if u.get("role") != "admin" and (job.get("owner") or "admin") != u.get("username"):
+                        self.send_json(403, {"error": "无权查看其他用户的任务"})
+                        return
                     pos = None
                     if CURRENT_JOB_ID == jid:
                         pos = 0
@@ -1897,14 +2463,23 @@ class Handler(BaseHTTPRequestHandler):
             if not snapshot:
                 meta = get_file_metadata(f"{jid}_img.png")
                 if meta and meta.get("id"):
+                    if u.get("role") != "admin" and (meta.get("owner") or "admin") != u.get("username"):
+                        self.send_json(403, {"error": "无权查看其他用户的任务"})
+                        return
                     snapshot = meta
             if not snapshot:
                 self.send_json(404, {"error": "no such job"})
                 return
             self.send_json(200, snapshot)
         elif path == "/api/jobs":
+            u = _require_user(self)
+            if not u:
+                return
             with LOCK:
-                items = [serialize_job(v) for v in JOBS.values()]
+                items = [
+                    serialize_job(v) for v in JOBS.values()
+                    if u.get("role") == "admin" or (v.get("owner") or "admin") == u.get("username")
+                ]
             items.sort(key=lambda x: x["created_at"] or x["started_at"], reverse=True)
             self.send_json(200, items[:50])
         else:
@@ -1934,6 +2509,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = urllib.parse.urlparse(self.path).path
         if path == "/api/upload":
+            if not _require_user(self):
+                return
             self.handle_upload()
             return
         try:
@@ -1942,25 +2519,55 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(400, {"error": f"请求体不是合法 JSON：{type(e).__name__}: {e}"})
             return
 
-        if path == "/api/jobs":
-            self.handle_job(body)
+        if path == "/api/auth/register":
+            self.handle_auth_register(body)
+        elif path == "/api/auth/login":
+            self.handle_auth_login(body)
+        elif path == "/api/auth/logout":
+            self.handle_auth_logout()
+        elif path == "/api/auth/profile":
+            self.handle_auth_profile(body)
+        elif path == "/api/jobs":
+            u = _require_user(self)
+            if not u:
+                return
+            self.handle_job(body, owner=u["username"])
         elif path == "/api/jobs/cancel":
+            u = _require_user(self)
+            if not u:
+                return
             jid = str(body.get("id") or body.get("jid") or "").strip()
             if not jid:
                 self.send_json(400, {"error": "缺少任务 ID"})
                 return
+            with LOCK:
+                j = JOBS.get(jid)
+                if j and u.get("role") != "admin" and (j.get("owner") or "admin") != u.get("username"):
+                    self.send_json(403, {"error": "无权取消其他用户的任务"})
+                    return
             ok, msg = cancel_job(jid)
             self.send_json(200, {"ok": ok, "message": msg, "id": jid})
         elif path.startswith("/api/jobs/") and path.endswith("/cancel"):
+            u = _require_user(self)
+            if not u:
+                return
             jid = path.split("/")[3]
+            with LOCK:
+                j = JOBS.get(jid)
+                if j and u.get("role") != "admin" and (j.get("owner") or "admin") != u.get("username"):
+                    self.send_json(403, {"error": "无权取消其他用户的任务"})
+                    return
             ok, msg = cancel_job(jid)
             self.send_json(200, {"ok": ok, "message": msg, "id": jid})
         elif path == "/api/queue/clear":
+            u = _require_user(self)
+            if not u:
+                return
             cleared = []
             with LOCK:
                 for jid in list(JOB_QUEUE.queue):
                     j = JOBS.get(jid)
-                    if j and j.get("state") == "queued":
+                    if j and j.get("state") == "queued" and (u.get("role") == "admin" or (j.get("owner") or "admin") == u.get("username")):
                         j["state"] = "cancelled"
                         j["finished_at"] = time.time()
                         j["logs"].append("用户清空了排队队列")
@@ -1968,23 +2575,45 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(200, {"ok": True, "cleared_count": len(cleared), "ids": cleared})
         elif path == "/api/gallery/delete":
             self.handle_gallery_delete(body)
+        elif path == "/api/gallery/batch_delete":
+            self.handle_gallery_batch_delete(body)
+        elif path == "/api/gallery/batch_download":
+            self.handle_gallery_batch_download(body)
         elif path == "/api/video/to-gif":
+            if not _require_user(self):
+                return
             self.handle_video_to_gif(body)
         elif path == "/api/prompt/optimize":
+            if not _require_user(self):
+                return
             self.handle_prompt_optimize(body)
         elif path == "/api/settings":
+            if not _require_admin(self):
+                return
             self.handle_settings(body)
         elif path == "/api/settings/test":
+            if not _require_admin(self):
+                return
             self.handle_settings_test(body)
         elif path == "/api/settings/models":
+            if not _require_admin(self):
+                return
             self.handle_settings_models(body)
         elif path == "/api/settings/models/test_batch":
+            if not _require_admin(self):
+                return
             self.handle_settings_models_test_batch(body)
         elif path == "/api/gallery/open-folder":
+            if not _require_admin(self):
+                return
             self.handle_open_folder()
         elif path == "/api/lmstudio/start":
+            if not _require_admin(self):
+                return
             self.send_json(200, lmstudio_start())
         elif path == "/api/lmstudio/stop":
+            if not _require_admin(self):
+                return
             self.send_json(200, lmstudio_stop())
         else:
             self.send_json(404, {"error": "not found"})
@@ -2029,34 +2658,210 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:
             self.send_json(500, {"error": f"打开文件夹失败: {e}"})
 
-    def handle_gallery_delete(self, body):
-        file = os.path.basename(str(body.get("file") or "").strip())
+    def _delete_single_gallery_file(self, raw_name):
+        """删除单个图库产物及其关联元数据，返回 (ok, status_code, err_msg, clean_file)。"""
+        file = os.path.basename(str(raw_name or "").strip())
         if not file or file in (".", ".."):
-            self.send_json(400, {"error": "无效的文件名"})
-            return
+            return False, 400, "无效的文件名", file
         full = os.path.join(OUTPUT_DIR, file)
         if not os.path.isfile(full):
             full = os.path.join(UPLOAD_DIR, file)
         if not os.path.isfile(full):
-            self.send_json(404, {"error": "文件不存在或已被删除"})
-            return
+            return False, 404, "文件不存在或已被删除", file
 
         ok, err = safe_remove_file(full)
-        if not ok:
-            self.send_json(500, {"error": f"删除失败: {err}"})
-            return
+        if not ok or os.path.exists(full):
+            return False, 500, f"删除失败: {err or '文件仍被占用'}", file
 
-        # 同步删除关联的元数据
         jid = file.split("_")[0]
         meta_path = os.path.join(OUTPUT_DIR, f"{jid}.meta.json")
         if os.path.isfile(meta_path):
             safe_remove_file(meta_path, retries=2)
-        # 同时删除专属的 {file}.meta.json (例如 GIF 元数据)
         spec_meta = os.path.join(OUTPUT_DIR, f"{file}.meta.json")
         if os.path.isfile(spec_meta):
             safe_remove_file(spec_meta, retries=2)
+        return True, 200, "", file
 
+    def handle_auth_register(self, body):
+        username = str(body.get("username") or "").strip()
+        password = str(body.get("password") or "")
+        if not re.match(r"^[a-zA-Z0-9_\u4e00-\u9fa5-]{2,24}$", username):
+            self.send_json(400, {"error": "用户名需为 2-24 位中英文、数字、下划线或短横线"})
+            return
+        if len(password) < 4:
+            self.send_json(400, {"error": "密码长度至少 4 位"})
+            return
+        with AUTH_LOCK:
+            users = _load_users()
+            if username in users:
+                self.send_json(409, {"error": "该用户名已被注册"})
+                return
+            users[username] = {
+                "username": username,
+                "password_hash": _hash_password(password),
+                "role": "user",
+                "created_at": time.time(),
+            }
+            _save_users(users)
+        token = _create_session(username, "user")
+        self.send_json(
+            200,
+            {"ok": True, "user": {"username": username, "role": "user"}},
+            extra_headers=[_cookie_header(self, token, SESSION_TTL)],
+        )
+
+    def handle_auth_login(self, body):
+        username = str(body.get("username") or "").strip()
+        password = str(body.get("password") or "")
+        ip = self.client_address[0] if self.client_address else "unknown"
+        key = (ip, username)
+        now = time.time()
+        with AUTH_LOCK:
+            rec = LOGIN_FAILS.get(key)
+            if rec and rec.get("until", 0) > now:
+                wait_s = int(rec["until"] - now) + 1
+                self.send_json(429, {"error": f"尝试次数过多，请 {wait_s} 秒后再试"})
+                return
+            users = _load_users()
+            u = users.get(username)
+        if not u or not _verify_password(password, u.get("password_hash", "")):
+            with AUTH_LOCK:
+                rec = LOGIN_FAILS.get(key, {"count": 0, "until": 0})
+                rec["count"] += 1
+                if rec["count"] >= 5:
+                    rec["until"] = time.time() + 60
+                    rec["count"] = 0
+                LOGIN_FAILS[key] = rec
+            self.send_json(401, {"error": "用户名或密码错误"})
+            return
+        with AUTH_LOCK:
+            LOGIN_FAILS.pop(key, None)
+        role = u.get("role", "user")
+        token = _create_session(username, role)
+        self.send_json(
+            200,
+            {"ok": True, "user": {"username": username, "role": role, "nickname": u.get("nickname", "")}},
+            extra_headers=[_cookie_header(self, token, SESSION_TTL)],
+        )
+
+    def handle_auth_logout(self):
+        u = _get_current_user(self)
+        if u and u.get("token_hash"):
+            with AUTH_LOCK:
+                SESSIONS.pop(u["token_hash"], None)
+                _save_sessions()
+        self.send_json(
+            200,
+            {"ok": True},
+            extra_headers=[_cookie_header(self, "", 0)],
+        )
+
+    def handle_auth_profile(self, body):
+        u = _require_user(self)
+        if not u:
+            return
+        username = u["username"]
+        has_nick = "nickname" in body
+        nickname = str(body.get("nickname") or "").strip()[:24]
+        old_pw = str(body.get("old_password") or "")
+        new_pw = str(body.get("new_password") or "")
+
+        with AUTH_LOCK:
+            users = _load_users()
+            rec = users.get(username)
+            if not rec:
+                self.send_json(404, {"error": "用户不存在"})
+                return
+            if new_pw:
+                if not old_pw or not _verify_password(old_pw, rec.get("password_hash", "")):
+                    self.send_json(400, {"error": "当前密码不正确"})
+                    return
+                if len(new_pw) < 4:
+                    self.send_json(400, {"error": "新密码长度至少 4 位"})
+                    return
+                rec["password_hash"] = _hash_password(new_pw)
+            if has_nick:
+                rec["nickname"] = nickname
+            _save_users(users)
+            out_user = {
+                "username": username,
+                "role": rec.get("role", "user"),
+                "nickname": rec.get("nickname", ""),
+            }
+        self.send_json(200, {"ok": True, "user": out_user})
+
+    def handle_gallery_delete(self, body):
+        u = _require_user(self)
+        if not u:
+            return
+        fn = os.path.basename(str(body.get("file") or "").strip())
+        if u.get("role") != "admin" and fn and get_file_owner(fn) != u.get("username"):
+            self.send_json(403, {"error": "无权删除其他用户的作品"})
+            return
+        ok, code, err, file = self._delete_single_gallery_file(body.get("file"))
+        if not ok:
+            self.send_json(code, {"error": err})
+            return
         self.send_json(200, {"ok": True, "file": file})
+
+    def handle_gallery_batch_delete(self, body):
+        u = _require_user(self)
+        if not u:
+            return
+        files = body.get("files") or []
+        if not isinstance(files, list) or not files:
+            self.send_json(400, {"error": "请提供待删除的文件列表"})
+            return
+        deleted = []
+        failed = []
+        for raw_name in files:
+            fn = os.path.basename(str(raw_name or "").strip())
+            if u.get("role") != "admin" and fn and get_file_owner(fn) != u.get("username"):
+                failed.append({"file": fn, "error": "无权删除其他用户作品"})
+                continue
+            ok, _, err, clean = self._delete_single_gallery_file(raw_name)
+            if ok:
+                deleted.append(clean)
+            else:
+                failed.append({"file": clean, "error": err})
+        self.send_json(200, {"ok": True, "deleted": deleted, "failed": failed})
+
+    def handle_gallery_batch_download(self, body):
+        u = _require_user(self)
+        if not u:
+            return
+        import io
+        import zipfile
+        files = body.get("files") or []
+        if not isinstance(files, list) or not files:
+            self.send_json(400, {"error": "请提供待打包下载的文件列表"})
+            return
+        buf = io.BytesIO()
+        added = 0
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_STORED) as zf:
+            for raw_name in files:
+                file = os.path.basename(str(raw_name or "").strip())
+                if not file or file in (".", ".."):
+                    continue
+                full = os.path.join(OUTPUT_DIR, file)
+                if not os.path.isfile(full):
+                    full = os.path.join(UPLOAD_DIR, file)
+                if os.path.isfile(full):
+                    zf.write(full, arcname=file)
+                    added += 1
+        if added == 0:
+            self.send_json(404, {"error": "未找到可下载的文件"})
+            return
+        blob = buf.getvalue()
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Disposition", 'attachment; filename="comfyweb_gallery_batch.zip"')
+            self.send_header("Content-Length", str(len(blob)))
+            self.end_headers()
+            self.wfile.write(blob)
+        except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
+            pass
 
     def handle_upload(self):
         ctype = self.headers.get("Content-Type", "")
@@ -2165,7 +2970,7 @@ class Handler(BaseHTTPRequestHandler):
             results = [fut_map[m] for m in models]
         self.send_json(200, {"ok": True, "results": results})
 
-    def handle_job(self, body):
+    def handle_job(self, body, owner="admin"):
         try:
             mode = body.get("mode", "image")
             prompt = (body.get("prompt") or "").strip()
@@ -2215,7 +3020,7 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:
             self.send_json(400, {"error": f"{type(e).__name__}: {e}"})
             return
-        self.send_json(200, {"id": new_job(mode, prompt, params, ref, prompt_en=prompt_en, style=style)})
+        self.send_json(200, {"id": new_job(mode, prompt, params, ref, prompt_en=prompt_en, style=style, owner=owner)})
 
     def handle_settings(self, body):
         llm = CONFIG["llm"]
@@ -2260,9 +3065,27 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json(200, {"ok": not err, "in": sample, "out": out, "used": used, "error": err})
 
 
+def _detect_lan_ip():
+    import socket
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("8.8.8.8", 80))
+        ip = s.getsockname()[0]
+        s.close()
+        return ip
+    except Exception:
+        return "127.0.0.1"
+
+
 def main():
+    host = os.environ.get("HOST", "0.0.0.0")
     port = int(os.environ.get("PORT", 8189))
+    lan_ip = _detect_lan_ip()
     print(f"comfy-web  ->  http://127.0.0.1:{port}")
+    if host == "0.0.0.0" and lan_ip != "127.0.0.1":
+        print(f"LAN Access ->  http://{lan_ip}:{port}  (画廊: http://{lan_ip}:{port}/gallery)")
+    elif host != "127.0.0.1":
+        print(f"LAN Access ->  http://{host}:{port}  (画廊: http://{host}:{port}/gallery)")
     print(f"ComfyUI    ->  {CONFIG['comfy_url']}")
     if llm_ready():
         state = "已启用 " + CONFIG["llm"]["model"]
@@ -2273,7 +3096,7 @@ def main():
     print(f"LLM 改写   ->  {state}")
     threading.Thread(target=queue_worker, daemon=True).start()
     threading.Thread(target=monitor_loop, daemon=True).start()
-    ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
+    ThreadingHTTPServer((host, port), Handler).serve_forever()
 
 
 if __name__ == "__main__":

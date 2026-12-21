@@ -1,4 +1,6 @@
 const $ = id => document.getElementById(id);
+let currentUser = null;
+let _authSessionSeq = 0;
 let mode = "image", useRef = false, selectedRef = null, refNaturalDims = null;
 let pollTimer = null, elapsedTimer = null, elapsedSeconds = 0;
 let currentHeroJob = null;
@@ -43,6 +45,7 @@ function showToast(msg, type = "success") {
 
 // ---------- 实时硬件监控 (CPU / 内存 / 显卡显存 / 功耗) ----------
 async function pollHardwareMonitor() {
+  if (!currentUser) return;
   try {
     const data = await api("/api/monitor");
 
@@ -123,6 +126,7 @@ document.querySelectorAll(".mode-grid .mode-btn").forEach(btn => {
 
     // 显示/隐藏条件面板
     $("ref-card").hidden = !useRef;
+    if ($("std-checkpoint-box")) $("std-checkpoint-box").hidden = mode !== "image";
     $("p-image-size").hidden = mode !== "image" || useRef;
     $("p-video-size").hidden = mode !== "video";
     $("p-denoise-box").hidden = !(mode === "image" && useRef);
@@ -134,6 +138,167 @@ document.querySelectorAll(".mode-grid .mode-btn").forEach(btn => {
     updateEstimate();
   };
 });
+
+// ---------- 写实人像预置秘诀（人物气质 × 场景氛围） ----------
+const REALISTIC_PERSONAS = {
+  gentle: {
+    name: "温柔治愈系",
+    zh: "温柔甜美的亚洲女生半身人像，自然柔和光线，清澈微笑，放松自然姿态，细腻真实肤质",
+    en: "1girl, solo, upper body portrait, gentle sweet East Asian young woman, soft natural lighting, warm gentle smile, natural relaxed pose, natural skin texture, shallow depth of field, photorealistic, masterpiece, best quality",
+  },
+  cool: {
+    name: "清冷高级氛围感",
+    zh: "清冷高级感的年轻女生半身人像，克制安静的眼神，极简柔和侧逆光，杂志写真质感",
+    en: "1girl, solo, upper body portrait, cool serene East Asian young woman, calm understated gaze, editorial fashion photography, soft diffused side lighting, minimalist aesthetic, natural skin texture, photorealistic, masterpiece, best quality",
+  },
+  jp_film: {
+    name: "日系胶片元气少女",
+    zh: "日系胶片感元气少女，自然抓拍灿烂微笑，温暖阳光与胶片颗粒，35mm镜头",
+    en: "1girl, solo, upper body portrait, cheerful youthful East Asian girl, candid radiant smile, Japanese 35mm film photography, Kodak Portra 400, warm natural sunlight, subtle film grain, shallow bokeh, photorealistic, masterpiece, best quality",
+  },
+  elegant: {
+    name: "都市轻熟知性",
+    zh: "都市知性优雅女性半身人像，从容自信神态，简约质感穿搭，柔和轮廓光",
+    en: "1girl, solo, upper body portrait, elegant sophisticated East Asian woman, calm confident expression, refined modern minimalist outfit, soft rim lighting, 85mm lens f/1.8, natural skin texture, photorealistic, masterpiece, best quality",
+  },
+  french: {
+    name: "慵懒法式复古",
+    zh: "微卷长发法式慵懒复古女生，温暖金色夕阳光线，柔美虚化背景，胶片色调",
+    en: "1girl, solo, upper body portrait, charming young woman with soft wavy hair, effortless French vintage chic style, warm golden hour light, dreamy creamy bokeh, soft film tones, photorealistic, masterpiece, best quality",
+  },
+  luminous: {
+    name: "清透微光纯欲感",
+    zh: "清透微光感少女近景肖像，通透自然肤质，柔焦清晨窗光，灵动双眸",
+    en: "1girl, solo, close-up portrait, delicate young East Asian woman, translucent glowing natural skin, soft dreamy eyes, sheer morning window light, gentle bokeh, 50mm lens f/1.4, photorealistic, masterpiece, best quality",
+  },
+};
+
+const REALISTIC_SCENES = {
+  cafe: {
+    name: "午后窗边咖啡馆",
+    zh: "坐在阳光洒入的温暖窗边咖啡馆里，木桌与拿铁，柔和午后光影虚化",
+    en: "by a sunlit cafe window, cozy warm wooden interior, soft afternoon sunbeams, coffee cup on table, creamy background bokeh",
+  },
+  seaside: {
+    name: "黄昏海边微风",
+    zh: "黄昏海边沙滩，微风轻拂发丝，暖金色落日余晖与柔和海面反光",
+    en: "golden hour seaside beach, gentle sea breeze blowing hair, warm sunset rim light, shimmering ocean horizon in soft bokeh",
+  },
+  sakura: {
+    name: "春日樱花林荫道",
+    zh: "春日盛开的樱花树下，斑驳暖阳穿过花瓣，淡粉柔和散景",
+    en: "under blooming cherry blossom trees in spring, dappled warm sunlight, falling petals, soft pastel floral bokeh",
+  },
+  bookstore: {
+    name: "静谧暖灯书店",
+    zh: "静谧木质书店书架旁，暖黄色台灯氛围光，文艺安静气息",
+    en: "in a quiet cozy wooden bookstore, warm ambient tungsten lamp light, softly blurred bookshelves, serene literary atmosphere",
+  },
+  rain_night: {
+    name: "城市雨夜霓虹",
+    zh: "细雨微湿的城市夜晚街头，温暖柔焦城市灯火散景与柔和光晕",
+    en: "rainy city street at night, soft colorful bokeh city lights, wet street reflections, cinematic gentle rim light",
+  },
+  bedroom: {
+    name: "清晨阳光窗边卧室",
+    zh: "清晨明亮简约卧室窗边，白纱窗帘透入柔和日光，温暖居家松弛感",
+    en: "in a bright minimalist bedroom by the window, sheer white curtains, soft morning sunlight, cozy relaxed atmosphere",
+  },
+  autumn: {
+    name: "秋日银杏林漫步",
+    zh: "秋日金黄银杏大道，清透午后斜阳，温暖秋色浅景深",
+    en: "walking along an autumn park path with golden ginkgo leaves, crisp afternoon sunlight, warm autumn bokeh",
+  },
+  studio: {
+    name: "极简暖调棚拍",
+    zh: "极简暖米色纯色背景棚拍，柔光箱人像布光，干净高级质感",
+    en: "minimalist warm beige studio backdrop, professional softbox portrait lighting, clean editorial composition",
+  },
+};
+
+const REALISTIC_NEG_SECRET = "lowres, bad anatomy, (bad hands:1.3), (mutated hands and fingers:1.3), (extra fingers:1.3), (fused fingers:1.2), (too many fingers:1.2), (missing fingers:1.2), malformed hands, poorly drawn hands, blurry, ugly, cartoon, illustration, 3d render, anime, painting, deformed, extra limbs, plastic skin, watermark, text";
+let _lastStdPresetZh = "";
+
+function buildStdPresetTexts() {
+  const pKey = $("std-preset-persona") ? $("std-preset-persona").value : "";
+  const sKey = $("std-preset-scene") ? $("std-preset-scene").value : "";
+  const p = REALISTIC_PERSONAS[pKey] || null;
+  const s = REALISTIC_SCENES[sKey] || null;
+  if (!p && !s) return null;
+
+  const zhParts = [];
+  const enParts = [];
+  if (p) {
+    zhParts.push(p.zh);
+    enParts.push(p.en);
+  } else {
+    enParts.push("1girl, solo, portrait, soft natural lighting, natural skin texture, photorealistic, masterpiece, best quality");
+  }
+  if (s) {
+    zhParts.push(s.zh);
+    enParts.push(s.en);
+  }
+  return {
+    p, s,
+    zh: zhParts.join("，"),
+    en: enParts.join(", "),
+  };
+}
+
+function applyStdRealisticPreset(forceOverwritePrompt = true) {
+  const built = buildStdPresetTexts();
+  const hintEl = $("std-preset-hint");
+  if (!built) {
+    if (hintEl) hintEl.textContent = "选好预置后，可在下方直接补充服装、动作或道具细节";
+    return;
+  }
+
+  // 1. 自动切至写实默认底模 (majicmixRealistic_v7)
+  const stdCkpt = $("std-checkpoint-select");
+  if (stdCkpt) {
+    const realOpt = Array.from(stdCkpt.options).find(o => /majicmix|realistic/i.test(o.value));
+    if (realOpt) {
+      stdCkpt.value = realOpt.value;
+      if (typeof updateStdCkptHint === "function") updateStdCkptHint(false);
+    }
+  }
+
+  // 2. 自动切至竖屏人像推荐比例 (2:3 512x768，若当前已选 9:16 则保留)
+  const curSize = $("size") ? $("size").value : "512x512";
+  const targetSize = curSize === "432x768" ? "432x768" : "512x768";
+  if ($("size")) $("size").value = targetSize;
+  document.querySelectorAll("#p-image-size .ratio-btn").forEach(b => b.classList.toggle("active", b.dataset.wh === targetSize));
+
+  // 3. 切至写实摄影润色风格与干净的写实反向提示词
+  if ($("prompt-style")) $("prompt-style").value = "photorealistic";
+  if ($("negative-prompt")) $("negative-prompt").value = REALISTIC_NEG_SECRET;
+
+  // 4. 填入中文与秘诀英文底座（若用户正在手动补充自定义细节且非强制覆盖，保留其输入并提示点击润色合并）
+  const curPrompt = ($("prompt").value || "").trim();
+  const isDefaultOrPreset = !curPrompt || curPrompt.startsWith("一只毛茸茸的红色小狐狸") || curPrompt === _lastStdPresetZh;
+  if (forceOverwritePrompt || isDefaultOrPreset) {
+    $("prompt").value = built.zh;
+    _lastStdPresetZh = built.zh;
+  }
+  $("prompt-en").value = built.en;
+
+  const label = [built.p ? built.p.name : "", built.s ? built.s.name : ""].filter(Boolean).join(" × ");
+  if (hintEl) {
+    hintEl.textContent = `已套用「${label}」秘诀（${targetSize === "432x768" ? "9:16" : "2:3"} 竖屏）· 可直接生图或在下方补充细节后点「润色 / 翻译」`;
+  }
+  showToast(`已套用写实秘诀：${label}`, "success");
+}
+
+if ($("std-preset-persona")) $("std-preset-persona").onchange = () => applyStdRealisticPreset(true);
+if ($("std-preset-scene")) $("std-preset-scene").onchange = () => applyStdRealisticPreset(true);
+if ($("btn-apply-std-preset")) {
+  $("btn-apply-std-preset").onclick = () => {
+    if (!$("std-preset-persona").value && !$("std-preset-scene").value) {
+      $("std-preset-persona").value = "gentle";
+    }
+    applyStdRealisticPreset(true);
+  };
+}
 
 // ---------- 提示词增强与灵感标签 ----------
 function getAspectHint(whStr) {
@@ -153,7 +318,7 @@ $("btn-optimize-prompt").onclick = async () => {
   const btn = $("btn-optimize-prompt");
   const txt = $("opt-btn-text");
   btn.disabled = true;
-  txt.textContent = "AI 正在润色扩写…";
+  txt.textContent = "润色翻译中…";
 
   try {
     const res = await api("/api/prompt/optimize", {
@@ -167,20 +332,28 @@ $("btn-optimize-prompt").onclick = async () => {
       })
     });
 
-    if (res.ok && res.used) {
-      $("prompt-en").value = res.prompt_en;
-      $("prompt-en").style.borderColor = "var(--primary)";
-    } else {
-      if (res.error) {
-        alert("LLM 转写提示：" + res.error);
-      }
-      $("prompt-en").value = res.prompt_en || prompt;
+    let finalEn = (res.ok && res.used) ? res.prompt_en : (res.prompt_en || prompt);
+    if (!res.ok && res.error) {
+      alert("LLM 转写提示：" + res.error);
     }
+
+    // 若用户选中了写实人像气质预置，保留核心写实秘诀标签避免被稀释
+    const pKey = $("std-preset-persona") ? $("std-preset-persona").value : "";
+    if (mode === "image" && pKey && REALISTIC_PERSONAS[pKey]) {
+      const anchor = "1girl, solo, portrait";
+      const quality = "soft natural lighting, natural skin texture, photorealistic, masterpiece, best quality";
+      const lower = finalEn.toLowerCase();
+      if (!lower.includes("photorealistic")) finalEn = `${finalEn}, ${quality}`;
+      if (!lower.includes("1girl")) finalEn = `${anchor}, ${finalEn}`;
+    }
+
+    $("prompt-en").value = finalEn;
+    $("prompt-en").style.borderColor = "var(--primary)";
   } catch (err) {
     alert("润色请求失败：" + err.message);
   } finally {
     btn.disabled = false;
-    txt.textContent = "智能润色 / 翻译";
+    txt.textContent = "润色 / 翻译";
   }
 };
 
@@ -215,9 +388,9 @@ $("neg-toggle").onclick = () => {
 };
 
 const NEG_PRESETS = {
-  std: "watermark, text, blurry, low quality, jpeg artifacts, deformed, extra limbs, bad anatomy, bad hands, missing fingers, poorly drawn face",
-  real: "cartoon, illustration, 3d render, anime, painting, deformed, bad skin, blurry, watermark, bad hands, mutated fingers, plastic skin",
-  anime: "photorealistic, real life, low quality, worst quality, ugly, deformed, blurry, bad anatomy, extra limbs, watermark",
+  std: "watermark, text, blurry, low quality, worst quality, jpeg artifacts, deformed, extra limbs, bad anatomy, (bad hands:1.3), (mutated hands and fingers:1.3), (extra fingers:1.3), (fused fingers:1.2), (missing fingers:1.2), malformed hands, poorly drawn face",
+  real: "cartoon, illustration, 3d render, anime, painting, deformed, bad skin, blurry, watermark, (bad hands:1.3), (mutated hands and fingers:1.3), (extra fingers:1.3), (fused fingers:1.2), (missing fingers:1.2), malformed hands, plastic skin",
+  anime: "photorealistic, real life, low quality, worst quality, ugly, deformed, blurry, bad anatomy, extra limbs, (bad hands:1.3), (extra fingers:1.3), (fused fingers:1.2), (missing fingers:1.2), watermark",
   vid: "low quality, worst quality, deformed, distorted, disfigured, motion smear, motion artifacts, fused fingers, bad anatomy, weird hand, ugly, jerky motion, flickering"
 };
 $("neg-preset-std").onclick = () => $("negative-prompt").value = NEG_PRESETS.std;
@@ -268,27 +441,26 @@ $("btn-rand-seed").onclick = () => $("seed").value = Math.floor(Math.random() * 
 $("btn-zero-seed").onclick = () => $("seed").value = 0;
 
 function updateEstimate() {
-  const isLightning = $("toggle-lightning") ? $("toggle-lightning").checked : false;
+  const isUpscale = $("toggle-upscale-1080p") ? $("toggle-upscale-1080p").checked : false;
   if (mode === "image") {
-    if (isLightning) {
-      $("est-time").textContent = useRef
-        ? "预计耗时：~12-16 秒 (⚡ SDXL-Lightning 4步极速图生图)"
-        : "预计耗时：~12-18 秒 (⚡ SDXL-Lightning 4步极速出图)";
+    if (isUpscale && !useRef) {
+      $("est-time").textContent = "预计耗时：~18-25 秒 (SD 1.5 出图 + 4x 超分)";
     } else {
       $("est-time").textContent = useRef
-        ? "预计耗时：~40-54 秒 (SDXL 标准图生图)"
-        : "预计耗时：~45-54 秒 (SDXL 1024 纯出图)";
+        ? "预计耗时：~10 秒 (图生图重绘)"
+        : "预计耗时：~10 秒 (SD 1.5 标准出图)";
     }
   } else {
     const frames = +$("length").value;
     const base = frames <= 49 ? 48 : frames <= 81 ? 85 : 110;
     $("est-time").textContent = useRef
-      ? `预计耗时：~${base} 秒 (仅跑 LTX-Video 视频模型)`
-      : `预计耗时：~${(isLightning ? 15 : 48) + base} 秒 (SDXL 首帧 + LTX-Video 视频合成)`;
+      ? `预计耗时：~${base} 秒 (LTX-Video 视频生成)`
+      : `预计耗时：~${12 + base} 秒 (首帧生图 + LTX-Video 视频合成)`;
   }
 }
 $("length").onchange = updateEstimate;
 $("steps").onchange = updateEstimate;
+if ($("toggle-upscale-1080p")) $("toggle-upscale-1080p").onchange = updateEstimate;
 
 // 自动导出 GIF 开关偏好持久化 (默认开启)
 const autoGifEl = $("auto-gif");
@@ -303,52 +475,6 @@ if (autoGifEl) {
     localStorage.setItem("comfy_auto_gif", autoGifEl.checked);
   };
 }
-
-// SDXL-Lightning 4-step 极速加速联动控制
-function initLightningToggles() {
-  const toggleStd = $("toggle-lightning");
-  const toggleAnime = $("anime-toggle-lightning");
-
-  if (toggleStd) {
-    toggleStd.onchange = () => {
-      const active = toggleStd.checked;
-      if (active) {
-        $("steps").dataset.prevVal = $("steps").value;
-        $("cfg").dataset.prevVal = $("cfg").value;
-        $("steps").value = 4;
-        $("cfg").value = 1.5;
-        $("lightning-badge").textContent = "4-Step 蒸馏";
-      } else {
-        $("steps").value = $("steps").dataset.prevVal || 25;
-        $("cfg").value = $("cfg").dataset.prevVal || 6.0;
-        $("lightning-badge").textContent = "已关闭";
-      }
-      updateEstimate();
-    };
-  }
-
-  if (toggleAnime) {
-    toggleAnime.onchange = () => {
-      const active = toggleAnime.checked;
-      if (active) {
-        $("anime-steps").dataset.prevVal = $("anime-steps").value;
-        $("anime-cfg").dataset.prevVal = $("anime-cfg").value;
-        $("anime-sampler").dataset.prevVal = $("anime-sampler").value;
-        $("anime-scheduler").dataset.prevVal = $("anime-scheduler").value;
-        $("anime-steps").value = 4;
-        $("anime-cfg").value = 1.5;
-        $("anime-sampler").value = "euler";
-        $("anime-scheduler").value = "sgm_uniform";
-      } else {
-        $("anime-steps").value = $("anime-steps").dataset.prevVal || 28;
-        $("anime-cfg").value = $("anime-cfg").dataset.prevVal || 7.5;
-        $("anime-sampler").value = $("anime-sampler").dataset.prevVal || "euler";
-        $("anime-scheduler").value = $("anime-scheduler").dataset.prevVal || "normal";
-      }
-    };
-  }
-}
-initLightningToggles();
 
 // ---------- 参考图管理 ----------
 document.querySelectorAll(".ref-tabs .ref-tab").forEach(tab => {
@@ -726,9 +852,12 @@ async function clearQueueJobs() {
 
 // 刷新与页面重载自恢复机制 (Page Refresh Reconnect)
 async function initQueueSystem() {
+  const reqSeq = _authSessionSeq;
   try {
-    const q = await api("/api/queue");
+    const q = await api(`/api/queue?_t=${Date.now()}`, { cache: "no-store" });
+    if (reqSeq !== _authSessionSeq || !currentUser) return;
     await checkQueueStatus();
+    if (reqSeq !== _authSessionSeq || !currentUser) return;
 
     // 1. 如果有任务正在运行，立刻无缝接管并呈现
     if (q && q.running) {
@@ -736,7 +865,7 @@ async function initQueueSystem() {
       const started = q.running.started_at || q.running.created_at;
       if (started) {
         elapsedSeconds = Math.max(0, Math.floor(Date.now() / 1000 - started));
-        $("progress-elapsed").textContent = `⏱️ 已耗时 ${elapsedSeconds}s`;
+        $("progress-elapsed").textContent = `已耗时 ${elapsedSeconds}s`;
       }
     } else if (q && q.recent && q.recent.length > 0 && q.recent[0].state === "done") {
       // 2. 如果当前空闲但最近刚生成完任务，在主展示台平滑还原上一张成片
@@ -774,8 +903,7 @@ async function triggerGeneration() {
 
   const [w, h] = $("size").value.split("x").map(Number);
   const [vw, vh] = $("vsize").value.split("x").map(Number);
-
-  const isLightning = $("toggle-lightning") ? $("toggle-lightning").checked : false;
+  const stdCkpt = $("std-checkpoint-select") ? $("std-checkpoint-select").value : "";
 
   const body = {
     mode,
@@ -783,12 +911,13 @@ async function triggerGeneration() {
     prompt_en: prompt_en,
     style: $("prompt-style").value,
     negative_prompt: $("negative-prompt").value.trim(),
-    cfg: +$("cfg").value || (isLightning ? 1.5 : 6.0),
+    cfg: +$("cfg").value || 7.0,
     width: w, height: h,
-    steps: +$("steps").value || (isLightning ? 4 : 25),
-    sampler: isLightning ? "euler" : "dpmpp_2m_sde",
-    scheduler: isLightning ? "sgm_uniform" : "karras",
-    lightning: isLightning,
+    steps: +$("steps").value || 20,
+    sampler: "dpmpp_2m_sde",
+    scheduler: "karras",
+    lightning: false,
+    checkpoint: mode === "image" && stdCkpt ? stdCkpt : null,
     upscale_1080p: $("toggle-upscale-1080p") ? $("toggle-upscale-1080p").checked : false,
     seed: +$("seed").value || 0,
     v_width: vw, v_height: vh,
@@ -887,8 +1016,8 @@ function renderHeroStage(job) {
   const enClean = !isFilename(job.prompt_en) ? job.prompt_en : (!isFilename(job.prompt_raw) ? job.prompt_raw : "");
 
   $("hero-prompt-box").innerHTML = `
-    <div style="font-size:.72rem;color:var(--accent);margin-bottom:.2rem">【原始需求】: ${esc(rawClean || "（画廊产物未记录原始中文）")}</div>
-    <div style="font-size:.75rem;color:#e2e8f0">【模型提示词】: ${esc(enClean || "（画廊产物未记录英文提示词）")}</div>
+    <div style="font-size:.72rem;color:var(--accent);margin-bottom:.2rem;font-weight:600">原始需求：${esc(rawClean || "（未记录）")}</div>
+    <div style="font-size:.75rem;color:var(--fg)">模型提示词：${esc(enClean || "（未记录）")}</div>
   `;
 
   $("hero-download-btn").href = fileUrl;
@@ -972,25 +1101,52 @@ $("hero-to-i2i-btn").onclick = () => {
   showToast("🖼️ 已切换至常规工坊「图生图」并载入参考图", "success");
 };
 
-$("hero-reuse-btn").onclick = () => {
-  if (!currentHeroJob) return;
-  const p = currentHeroJob.params || {};
-  const raw = currentHeroJob.prompt_raw && !isFilename(currentHeroJob.prompt_raw)
-    ? currentHeroJob.prompt_raw
-    : (!isFilename(currentHeroJob.prompt_en) ? currentHeroJob.prompt_en : "");
-  const en = (currentHeroJob.prompt_en && !isFilename(currentHeroJob.prompt_en)) ? currentHeroJob.prompt_en : "";
-  const s = (currentHeroJob.seed !== undefined && currentHeroJob.seed !== null && currentHeroJob.seed !== "—")
-    ? currentHeroJob.seed
+function applyReuseFromJob(job) {
+  if (!job) return;
+  const p = job.params || {};
+  const raw = job.prompt_raw && !isFilename(job.prompt_raw)
+    ? job.prompt_raw
+    : (!isFilename(job.prompt_en) ? job.prompt_en : "");
+  const en = (job.prompt_en && !isFilename(job.prompt_en)) ? job.prompt_en : "";
+  const s = (job.seed !== undefined && job.seed !== null && job.seed !== "—")
+    ? job.seed
     : p.seed;
 
-  if (currentHeroJob.style === "danbooru") {
+  if (job.style === "danbooru") {
     if (currentWorkshopTab !== "anime") $("tab-anime").click();
     if (raw) $("anime-prompt-zh").value = raw;
     if (en) $("anime-prompt-en").value = en;
     if (s !== undefined && s !== null) $("anime-seed").value = s;
-    if (p.negative_prompt !== undefined) $("anime-negative-prompt").value = p.negative_prompt;
-    if ($("anime-lightning-toggle") && p.lightning !== undefined) {
-      $("anime-lightning-toggle").checked = !!p.lightning;
+    if (p.negative_prompt !== undefined) {
+      $("anime-negative-prompt").value = p.negative_prompt;
+      if ($("anime-nsfw-filter")) {
+        const hasNsfwNeg = /\bnsfw\b/i.test(p.negative_prompt || "");
+        $("anime-nsfw-filter").checked = hasNsfwNeg;
+        try { localStorage.setItem("comfyweb_anime_nsfw_filter", hasNsfwNeg ? "1" : "0"); } catch (_) {}
+      }
+    }
+    // 尝试从 prompt_en 中匹配并还原二次元角色卡片
+    if (en && typeof ANIME_CHARACTERS !== "undefined" && Array.isArray(ANIME_CHARACTERS)) {
+      const lowEn = en.toLowerCase();
+      const matched = ANIME_CHARACTERS.find(c => {
+        const firstTag = (c.tags || "").split(",")[0].trim().toLowerCase();
+        if (!firstTag) return false;
+        if (lowEn.includes(firstTag)) return true;
+        const baseTag = firstTag.replace(/\s*\([^)]*\)$/, "").trim();
+        return baseTag.length >= 4 && new RegExp(`\\b${baseTag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`).test(lowEn);
+      });
+      if (matched && typeof selectAnimeCharacter === "function") {
+        selectAnimeCharacter(matched);
+      } else if ($("anime-btn-clear-char")) {
+        $("anime-btn-clear-char").click();
+      }
+    }
+    if (p.checkpoint && $("anime-checkpoint-select")) {
+      $("anime-checkpoint-select").value = p.checkpoint;
+      if (typeof updateAnimeCkptHint === "function") updateAnimeCkptHint();
+    }
+    if (p.lora_name !== undefined && $("anime-lora-select")) {
+      $("anime-lora-select").value = p.lora_name || "";
     }
     if (p.steps !== undefined) $("anime-steps").value = p.steps;
     if (p.cfg !== undefined) $("anime-cfg").value = p.cfg;
@@ -1005,23 +1161,24 @@ $("hero-reuse-btn").onclick = () => {
       $("anime-toggle-upscale-1080p").checked = !!p.upscale_1080p;
     }
     $("panel-anime").scrollTo({ top: 0, behavior: "smooth" });
-    showToast("🎲 已将参数与提示词完整复用至「二次元角色工坊」", "success");
+    showToast("🎲 已将参数、角色与提示词完整复用至「二次元角色工坊」", "success");
     return;
   }
 
   if (currentWorkshopTab !== "standard") $("tab-standard").click();
-  const targetMode = currentHeroJob.mode === "video" ? "video" : "image";
-  const hasRef = !!(currentHeroJob.ref || p.ref_width);
+  const targetMode = job.mode === "video" ? "video" : "image";
+  const hasRef = !!(job.ref || p.ref_width);
   const modeBtn = document.querySelector(`.mode-btn[data-mode="${targetMode}"][data-ref="${hasRef ? "1" : "0"}"]`);
   if (modeBtn) modeBtn.click();
 
   if (raw) $("prompt").value = raw;
   if (en) $("prompt-en").value = en;
   if (s !== undefined && s !== null) $("seed").value = s;
-  if (currentHeroJob.style && $("prompt-style")) $("prompt-style").value = currentHeroJob.style;
+  if (job.style && $("prompt-style")) $("prompt-style").value = job.style;
   if (p.negative_prompt !== undefined) $("negative-prompt").value = p.negative_prompt;
-  if ($("lightning-toggle") && p.lightning !== undefined) {
-    $("lightning-toggle").checked = !!p.lightning;
+  if (p.checkpoint && $("std-checkpoint-select")) {
+    $("std-checkpoint-select").value = p.checkpoint;
+    if (typeof updateStdCkptHint === "function") updateStdCkptHint(false);
   }
   if (p.cfg !== undefined) {
     $("cfg").value = p.cfg;
@@ -1055,7 +1212,9 @@ $("hero-reuse-btn").onclick = () => {
   updateEstimate();
   $("panel-standard").scrollTo({ top: 0, behavior: "smooth" });
   showToast("🎲 已将参数与提示词完整复用至「常规工坊」", "success");
-};
+}
+
+$("hero-reuse-btn").onclick = () => applyReuseFromJob(currentHeroJob);
 
 $("hero-del-btn").onclick = async () => {
   if (!currentHeroJob) return;
@@ -1082,8 +1241,8 @@ function isLocalHostClient() {
   return h === "localhost" || h === "127.0.0.1" || h === "::1" || h === "[::1]";
 }
 
-$("btn-open-folder").onclick = async () => {
-  if ($("btn-open-folder").disabled || !isLocalHostClient()) {
+async function openLocalOutputsFolder(btnEl) {
+  if ((btnEl && btnEl.disabled) || !isLocalHostClient()) {
     alert("该功能仅支持在部署本服务的电脑本机打开文件夹。\n当前为远程或网络映射访问，为了系统安全禁止触发打开本地文件夹。");
     return;
   }
@@ -1091,18 +1250,35 @@ $("btn-open-folder").onclick = async () => {
     const res = await api("/api/gallery/open-folder", { method: "POST" });
     if (!res.ok) {
       alert("打开文件夹失败: " + (res.error || "未知错误"));
+    } else {
+      showToast("📂 已打开本地输出目录", "success");
     }
   } catch (err) {
     alert("打开文件夹失败: " + err.message);
   }
-};
+}
+
+$("btn-open-folder").onclick = () => openLocalOutputsFolder($("btn-open-folder"));
+if ($("hero-open-folder-btn")) {
+  $("hero-open-folder-btn").onclick = () => openLocalOutputsFolder($("hero-open-folder-btn"));
+}
 
 let galleryData = [];
 async function refreshGallery() {
+  if (!currentUser) return;
+  const reqSeq = _authSessionSeq;
+  const reqUser = currentUser.username;
   try {
-    galleryData = await api("/api/gallery");
+    const ownerSel = $("admin-owner-filter");
+    const ownerParam = (currentUser.role === "admin" && ownerSel && ownerSel.value)
+      ? `&owner=${encodeURIComponent(ownerSel.value)}`
+      : "";
+    const data = await api(`/api/gallery?_t=${Date.now()}${ownerParam}`, { cache: "no-store" });
+    if (reqSeq !== _authSessionSeq || !currentUser || currentUser.username !== reqUser) return;
+    galleryData = data;
     renderGalleryItems();
   } catch (err) {
+    if (reqSeq !== _authSessionSeq || !currentUser) return;
     $("gallery-grid").innerHTML = `<p class="hint">读取画廊失败: ${esc(err.message)}</p>`;
   }
 }
@@ -1131,9 +1307,13 @@ function renderGalleryItems() {
            <span class="gallery-play-icon">▶</span>
          </div><span class="${badgeClass}">${badgeText}</span>`
       : `<img src="${it.url}" alt="${esc(it.file)}" loading="lazy" /><span class="${badgeClass}">${badgeText}</span>`;
+    const ownerTag = (currentUser && currentUser.role === "admin" && it.owner)
+      ? `<span class="badge" style="top:6px;left:6px;right:auto;background:rgba(15,23,42,0.82);color:#93c5fd">👤 ${esc(it.owner)}</span>`
+      : "";
     return `
       <div class="gallery-item" data-idx="${idx}" draggable="true" title="${esc(it.prompt_raw || it.prompt_en || it.file)}${it.seconds ? ` (耗时 ${it.seconds}s)` : ''}">
         ${media}
+        ${ownerTag}
         <button class="gallery-del-btn" data-file="${esc(it.file)}" title="从磁盘彻底删除此产物">✕</button>
       </div>
     `;
@@ -1192,6 +1372,7 @@ async function deleteGalleryFile(file) {
     });
     galleryData = galleryData.filter(x => x.file !== file);
     renderGalleryItems();
+    try { localStorage.setItem("comfyweb_gallery_sync", String(Date.now())); } catch (_) {}
 
     if ($("gallery-lightbox-modal").classList.contains("open")) {
       const list = getFilteredGallery();
@@ -1566,21 +1747,21 @@ async function checkSystemStatus() {
     }
 
     // 本地文件夹打开权限控制 (仅本机访问可用)
-    const btnOpenFolder = $("btn-open-folder");
-    if (btnOpenFolder) {
-      const isLocal = (st && st.is_local !== undefined) ? st.is_local : isLocalHostClient();
+    const isLocal = (st && st.is_local !== undefined) ? st.is_local : isLocalHostClient();
+    [$("btn-open-folder"), $("hero-open-folder-btn")].forEach(btn => {
+      if (!btn) return;
       if (!isLocal) {
-        btnOpenFolder.disabled = true;
-        btnOpenFolder.style.opacity = "0.45";
-        btnOpenFolder.style.cursor = "not-allowed";
-        btnOpenFolder.title = "已禁用：仅支持在部署本服务的电脑本机打开文件夹（当前为远程/网络映射访问）";
+        btn.disabled = true;
+        btn.style.opacity = "0.45";
+        btn.style.cursor = "not-allowed";
+        btn.title = "已禁用：仅支持在部署本服务的电脑本机打开文件夹（当前为远程/网络映射访问）";
       } else {
-        btnOpenFolder.disabled = false;
-        btnOpenFolder.style.opacity = "1";
-        btnOpenFolder.style.cursor = "pointer";
-        btnOpenFolder.title = "在本地文件管理器中打开 outputs 文件夹";
+        btn.disabled = false;
+        btn.style.opacity = "1";
+        btn.style.cursor = "pointer";
+        btn.title = "在本地文件管理器中打开 outputs 文件夹";
       }
-    }
+    });
 
     fillSettingsForm(llm);
   } catch (err) {
@@ -2348,6 +2529,129 @@ const ANIME_CHARACTERS = [
     body_tags: "rem (re:zero), blue hair, short hair, hair over one eye, blue eyes",
     desc: "Re:从零开始的异世界生活",
   },
+  // ===== 鬼灭之刃 (Demon Slayer) =====
+  {
+    id: "nezuko",
+    name: "灶门祢豆子 (Nezuko)",
+    franchise: "鬼灭之刃",
+    avatar: "祢",
+    color: "#f43f5e",
+    tags: "kamado nezuko, black hair, long hair, orange hair, pink eyes, bamboo gag, pink kimono, haori",
+    body_tags: "kamado nezuko, black hair, long hair, orange hair, pink eyes",
+    neg_outfit: "kimono, haori, obi, bamboo gag",
+    desc: "鬼灭之刃 / 鬼化少女",
+  },
+  {
+    id: "shinobu",
+    name: "蝴蝶忍 (Shinobu)",
+    franchise: "鬼灭之刃",
+    avatar: "忍",
+    color: "#8b5cf6",
+    tags: "kochou shinobu, short hair, hair bun, black hair, purple hair, purple eyes, butterfly hair ornament, haori, demon slayer uniform",
+    body_tags: "kochou shinobu, short hair, hair bun, black hair, purple hair, purple eyes, butterfly hair ornament",
+    neg_outfit: "haori, demon slayer uniform",
+    desc: "鬼灭之刃 / 虫柱",
+  },
+  {
+    id: "mitsuri",
+    name: "甘露寺蜜璃 (Mitsuri)",
+    franchise: "鬼灭之刃",
+    avatar: "蜜",
+    color: "#ec4899",
+    tags: "kanroji mitsuri, pink hair, green hair, braided hair, green eyes, haori, demon slayer uniform, large breasts",
+    body_tags: "kanroji mitsuri, pink hair, green hair, braided hair, green eyes, large breasts",
+    neg_outfit: "haori, demon slayer uniform, white socks",
+    desc: "鬼灭之刃 / 恋柱",
+  },
+  {
+    id: "kanao",
+    name: "栗花落香奈乎 (Kanao)",
+    franchise: "鬼灭之刃",
+    avatar: "香",
+    color: "#a855f7",
+    tags: "tsuyuri kanao, black hair, side ponytail, purple eyes, butterfly hair ornament, cape, demon slayer uniform",
+    body_tags: "tsuyuri kanao, black hair, side ponytail, purple eyes",
+    neg_outfit: "cape, demon slayer uniform",
+    desc: "鬼灭之刃 / 终选同期少女",
+  },
+  {
+    id: "daki",
+    name: "堕姬 (Daki)",
+    franchise: "鬼灭之刃",
+    avatar: "堕",
+    color: "#14b8a6",
+    tags: "daki (kimetsu no yaiba), white hair, green eyes, hairpin, obi, tattoo",
+    body_tags: "daki (kimetsu no yaiba), white hair, green eyes",
+    neg_outfit: "obi, kimono",
+    desc: "鬼灭之刃 / 上弦之陆",
+  },
+  // ===== 更多热门动画 =====
+  {
+    id: "makima",
+    name: "玛奇玛 (Makima)",
+    franchise: "热门动画",
+    avatar: "玛",
+    color: "#dc2626",
+    tags: "makima (chainsaw man), red hair, braided hair, yellow eyes, ringed eyes, white shirt, necktie, black pants",
+    body_tags: "makima (chainsaw man), red hair, braided hair, yellow eyes, ringed eyes",
+    neg_outfit: "white shirt, necktie, suit, trench coat",
+    desc: "电锯人 / 支配恶魔",
+  },
+  {
+    id: "power",
+    name: "帕瓦 (Power)",
+    franchise: "热门动画",
+    avatar: "帕",
+    color: "#f97316",
+    tags: "power (chainsaw man), blonde hair, long hair, red horns, yellow eyes, hoodie, necktie",
+    body_tags: "power (chainsaw man), blonde hair, long hair, red horns, yellow eyes",
+    neg_outfit: "hoodie, jacket, necktie",
+    desc: "电锯人 / 血之魔人",
+  },
+  {
+    id: "yor",
+    name: "约尔·福杰 (Yor)",
+    franchise: "热门动画",
+    avatar: "约",
+    color: "#be123c",
+    tags: "yor forger, black hair, long hair, red eyes, gold hairband, black dress, bare shoulders",
+    body_tags: "yor forger, black hair, long hair, red eyes",
+    neg_outfit: "black dress, gold hairband, thighhighs",
+    desc: "间谍过家家 / 荆棘公主",
+  },
+  {
+    id: "ai_hoshino",
+    name: "星野爱 (Ai Hoshino)",
+    franchise: "热门动画",
+    avatar: "爱",
+    color: "#9333ea",
+    tags: "hoshino ai, purple hair, long hair, star-shaped pupils, purple eyes, rabbit hair ornament, idol",
+    body_tags: "hoshino ai, purple hair, long hair, star-shaped pupils, purple eyes",
+    neg_outfit: "idol clothes, dress, rabbit hair ornament",
+    desc: "我推的孩子 / 传奇偶像",
+  },
+  {
+    id: "asuna",
+    name: "亚丝娜 (Asuna)",
+    franchise: "热门动画",
+    avatar: "亚",
+    color: "#ea580c",
+    tags: "yuuki asuna, orange hair, long hair, brown eyes, knights of the blood oath, armor, skirt",
+    body_tags: "yuuki asuna, orange hair, long hair, brown eyes",
+    neg_outfit: "armor, skirt, thighhighs",
+    desc: "刀剑神域 / 闪光",
+  },
+  {
+    id: "asuka",
+    name: "明日香 (Asuka)",
+    franchise: "热门动画",
+    avatar: "明",
+    color: "#ef4444",
+    tags: "souryuu asuka langley, orange hair, long hair, blue eyes, plugsuit, red plugsuit",
+    body_tags: "souryuu asuka langley, orange hair, long hair, blue eyes",
+    neg_outfit: "plugsuit, bodysuit",
+    desc: "新世纪福音战士 / 二号机驾驶员",
+  },
   {
     id: "makima",
     name: "玛奇玛 (Makima)",
@@ -2381,8 +2685,8 @@ const ANIME_STYLES = [
   {
     id: "makoto_shinkai",
     name: "新海诚光影",
-    sub: "宏大透视 · 丁达尔光 · 澄澈天空",
-    tags: "by makoto shinkai, anime sky, volumetric lighting, lens flare, glowing particles, depth of field",
+    sub: "丁达尔光 · 炫目通透 · 景深光斑",
+    tags: "by makoto shinkai, volumetric lighting, Tyndall effect, vibrant colors, glowing particles, depth of field",
   },
   {
     id: "kyoto_animation",
@@ -2391,28 +2695,58 @@ const ANIME_STYLES = [
     tags: "kyoto animation style, soft lighting, expressive eyes, delicate shading, clean lineart",
   },
   {
+    id: "semi_impasto",
+    name: "2.5D 半厚涂",
+    sub: "立体光影 · 真实肤质 · 细腻高光",
+    tags: "impasto, soft skin shading, subsurface scattering, detailed eyes, volumetric lighting, rich shading",
+  },
+  {
+    id: "glossy_skin",
+    name: "韩系油润柔光",
+    sub: "水光肌理 · 柔和渐变 · 通透肤色",
+    tags: "glossy skin, oil highlights, soft shading, delicate eyelashes, luminous skin, warm lighting",
+  },
+  {
+    id: "ufotable",
+    name: "飞碟社燃向特效",
+    sub: "鬼灭同款 · 锐利线条 · 强烈光影",
+    tags: "ufotable style, dynamic lighting, glowing particles, sharp lineart, dramatic shadows, high contrast",
+  },
+  {
+    id: "retro_90s",
+    name: "90年代复古动画",
+    sub: "怀旧赛璐珞 · 胶片颗粒 · 柔和色调",
+    tags: "1990s (style), retro artstyle, cel shading, film grain, nostalgic, soft shadows",
+  },
+  {
+    id: "soft_pastel",
+    name: "极简粉彩柔光",
+    sub: "干净低噪点 · 奶油色调 · 柔和氛围",
+    tags: "pastel colors, soft focus, warm lighting, smooth skin, clean lineart, gentle shading",
+  },
+  {
     id: "watercolor",
     name: "水彩插画",
     sub: "手绘纸张纹理 · 水渍飞溅",
-    tags: "watercolor, traditional media, ink splashes, paint splatters, delicate lineart, textured paper",
+    tags: "watercolor, traditional media, ink splashes, delicate lineart, textured paper",
   },
   {
     id: "light_novel",
     name: "轻小说封面",
     sub: "高饱和色彩 · 精细厚涂 · 商业插画",
-    tags: "light novel cover, vibrant colors, dynamic composition, dramatic lighting, detailed background",
+    tags: "light novel cover, vibrant colors, dynamic composition, dramatic lighting, detailed shading",
   },
   {
     id: "cyber_neon",
     name: "赛博霓虹",
-    sub: "暗黑都市 · 雨夜倒影 · 霓虹光晕",
-    tags: "cyberpunk aesthetic, gritty city, neon lights, rainy street, reflective puddles, high contrast",
+    sub: "霓虹轮廓光 · 赛博色调 · 高对比",
+    tags: "cyberpunk aesthetic, neon lights, rim lighting, high contrast, chromatic aberration",
   },
   {
     id: "dark_gothic",
-    name: "哥特梦幻",
-    sub: "华丽蕾丝 · 暗黑童话 · 悬疑神秘",
-    tags: "gothic lolita, dark fantasy, intricate lace, rose petals, moonlight, moody lighting",
+    name: "暗夜月光",
+    sub: "暗黑童话 · 月光玫瑰 · 悬疑氛围",
+    tags: "dark fantasy, rose petals, moonlight, moody lighting, dramatic shadows",
   },
 ];
 
@@ -2888,7 +3222,7 @@ const ANIME_SCENARIOS = [
 ];
 
 const ANIME_QUALITY_POS = "masterpiece, best quality, newest, absurdres, highres";
-const ANIME_DEFAULT_NEG = "text, watermark, worst quality, old, early, low quality, lowres, signature, username, logo, bad anatomy, extra limbs, extra legs, deformed legs, fused legs, bad feet, missing limbs, disfigured, bad hands, mutated hands, mammal, anthro, furry, ambiguous form, feral, semi-anthro, realistic, photorealistic, 3d, cgi, live action";
+const ANIME_DEFAULT_NEG = "text, watermark, worst quality, old, early, low quality, lowres, signature, username, logo, bad anatomy, extra limbs, extra legs, deformed legs, fused legs, bad feet, missing limbs, disfigured, bad hands, mutated hands, mammal, anthro, furry, ambiguous form, feral, semi-anthro, realistic, photorealistic, 3d, cgi, live action, futanari";
 
 // 工坊顶栏切换
 $("tab-standard").onclick = () => {
@@ -3192,7 +3526,6 @@ async function triggerAnimeGeneration() {
   }
 
   const [w, h] = $("anime-size-select").value.split("x").map(Number);
-  const isAnimeLightning = $("anime-toggle-lightning") ? $("anime-toggle-lightning").checked : false;
   const ckpt = $("anime-checkpoint-select").value;
   const lora = animeCharSubmode === "lora" ? $("anime-lora-select").value : null;
   const loraStrength = +$("anime-lora-strength").value || 0.85;
@@ -3205,11 +3538,11 @@ async function triggerAnimeGeneration() {
     negative_prompt: negPrompt,
     width: w,
     height: h,
-    steps: +$("anime-steps").value || (isAnimeLightning ? 4 : 28),
-    cfg: +$("anime-cfg").value || (isAnimeLightning ? 1.5 : 7.5),
-    sampler: $("anime-sampler").value || "euler",
-    scheduler: $("anime-scheduler").value || (isAnimeLightning ? "sgm_uniform" : "normal"),
-    lightning: isAnimeLightning,
+    steps: +$("anime-steps").value || 20,
+    cfg: +$("anime-cfg").value || 7.0,
+    sampler: $("anime-sampler").value || "dpmpp_2m_sde",
+    scheduler: $("anime-scheduler").value || "karras",
+    lightning: false,
     upscale_1080p: $("anime-toggle-upscale-1080p") ? $("anime-toggle-upscale-1080p").checked : false,
     checkpoint: ckpt || null,
     lora_name: lora || null,
@@ -3223,10 +3556,23 @@ async function triggerAnimeGeneration() {
   executeJob(body, $("anime-go-btn"), $("anime-go-text"), $("anime-go-icon"), "开始生成二次元二创作品", "🌸");
 }
 
-// 负面提示词初始化与 NSFW 开关
+// 负面提示词初始化与 NSFW 开关（持久化记住用户的开关状态）
+(function initAnimeNsfwFilter() {
+  const el = $("anime-nsfw-filter");
+  if (!el) return;
+  try {
+    const saved = localStorage.getItem("comfyweb_anime_nsfw_filter");
+    if (saved !== null) el.checked = saved === "1";
+  } catch (_) {}
+})();
+
 function updateAnimeNegativePrompt() {
-  const isFilter = $("anime-nsfw-filter").checked;
-  const neg = isFilter ? `${ANIME_DEFAULT_NEG}, nsfw` : ANIME_DEFAULT_NEG;
+  const el = $("anime-nsfw-filter");
+  const isFilter = el ? el.checked : false;
+  try { localStorage.setItem("comfyweb_anime_nsfw_filter", isFilter ? "1" : "0"); } catch (_) {}
+  const neg = isFilter
+    ? `${ANIME_DEFAULT_NEG}, nsfw`
+    : `${ANIME_DEFAULT_NEG}, censored, bar censor, mosaic censoring`;
   $("anime-negative-prompt").value = neg;
 }
 $("anime-nsfw-filter").onchange = updateAnimeNegativePrompt;
@@ -3308,7 +3654,7 @@ function renderAnimeLoraCards(loraDetails) {
     const baseName = item.name.replace(/\.[^/.]+$/, "");
     const previewHtml = item.preview
       ? `<img src="${item.preview}" alt="${esc(item.name)}" loading="lazy" onerror="this.parentElement.innerHTML='<span style=\\'font-size:2rem;color:#f472b6\\'>🧩</span>';" />`
-      : `<span style="font-size:2rem;color:#f472b6">🧩</span>`;
+      : `<span style="font-size:1.8rem;color:var(--anime)">🧩</span>`;
 
     const lightningBadge = item.is_lightning
       ? `<span class="lora-card-badge" style="background:rgba(234,179,8,0.85);color:#000;font-weight:700">⚡ 4步极速</span>`
@@ -3323,7 +3669,7 @@ function renderAnimeLoraCards(loraDetails) {
         <div class="lora-card-title">${esc(baseName)}</div>
         <div class="lora-card-meta">
           <span>${item.is_lightning ? 'Lightning' : '二次元LoRA'}</span>
-          <span style="color:#f472b6;font-weight:600">${isSel ? '已选用' : '点击选用'}</span>
+          <span style="color:var(--anime);font-weight:600">${isSel ? '已选用' : '点击选用'}</span>
         </div>
       </div>
     `;
@@ -3378,56 +3724,114 @@ function getCheckpointMeta(name) {
   const n = (name || "").toLowerCase();
   if (/ltx-video|svd|wan|hunyuan.*video/i.test(n)) {
     return {
-      tag: "视频模型 · 仅用于视频生成",
-      hint: "⚠️ 该文件为视频底模，请勿用于文生图。",
+      tag: "视频模型",
+      hint: "该文件为视频底模，仅用于视频生成。",
       isAnime: false,
+      isVideo: true,
     };
   }
-  if (/xl|pony|illustrious|noob|wai|animagine|lightning/i.test(n)) {
+  if (/xl|pony|illustrious|noob|wai|animagine/i.test(n)) {
     const isAnime = /wai|illustrious|noob|anime|pony|animagine/i.test(n);
     return {
-      tag: `SDXL${isAnime ? " 二次元 ⭐" : ""} · 建议 1024×1024 / 832×1216`,
-      hint: "📐 最适分辨率：832×1216（竖屏）/ 1024×1024（方图）/ 1344×768（横屏），可配合 SDXL-Lightning 4 步加速。",
+      tag: `SDXL${isAnime ? " 二次元" : ""} · 推荐 832×1216`,
+      hint: "推荐分辨率：832×1216（竖屏）/ 1024×1024（方图）",
       isAnime,
+      isVideo: false,
     };
   }
-  const isAnime = /meina|anything|counterfeit|abyss|pastel/i.test(n);
+  const isAnime = /meina|hassaku|anything|counterfeit|abyss|pastel/i.test(n);
   return {
-    tag: `SD1.5${isAnime ? " 二次元 ⭐" : ""} · 建议 512×768 / 512×512`,
-    hint: "📐 最适分辨率：512×768（竖屏）/ 512×512（方图）/ 768×512（横屏）· 4G 显存建议关闭 SDXL-Lightning，使用 20 步 + dpmpp_2m_sde。",
+    tag: `SD1.5${isAnime ? " 二次元" : " 写实"} · 推荐 512×768 / 512×512`,
+    hint: "推荐分辨率：512×768（竖屏）/ 512×512（方图）/ 768×512（横屏）· 20 步 + DPM++ 2M SDE",
     isAnime,
+    isVideo: false,
   };
 }
 
-function updateAnimeCkptHint() {
+function updateStdCkptHint(applyBestSize = true) {
+  const sel = $("std-checkpoint-select");
+  const hintEl = $("std-ckpt-res-hint");
+  if (!sel || !hintEl) return;
+  const val = sel.value;
+  if (!val) {
+    hintEl.textContent = "";
+    return;
+  }
+  const meta = getCheckpointMeta(val);
+  hintEl.textContent = meta.hint;
+  if (applyBestSize) {
+    const bestSize = "512x512";
+    if ($("size")) $("size").value = bestSize;
+    document.querySelectorAll("#p-image-size .ratio-btn").forEach(b => b.classList.toggle("active", b.dataset.wh === bestSize));
+  }
+}
+
+function updateAnimeCkptHint(applyBestSize = true) {
   const sel = $("anime-checkpoint-select");
   const hintEl = $("anime-ckpt-res-hint");
   if (!sel || !hintEl) return;
   const val = sel.value;
-  hintEl.textContent = val ? getCheckpointMeta(val).hint : "";
+  if (!val) {
+    hintEl.textContent = "";
+    return;
+  }
+  const meta = getCheckpointMeta(val);
+  hintEl.textContent = meta.hint;
+  if (applyBestSize) {
+    const bestSize = /xl|pony|illustrious|noob|wai|animagine/i.test(val) ? "832x1216" : "512x768";
+    const sizeSel = $("anime-size-select");
+    if (sizeSel) {
+      sizeSel.value = bestSize;
+      document.querySelectorAll(".anime-ratio-btn").forEach(b => b.classList.toggle("active", b.dataset.wh === bestSize));
+    }
+  }
 }
 
 // 动态获取本地 Checkpoints 和 LoRAs
 async function loadLocalModels() {
   try {
     const res = await api("/api/models");
-    const ckpts = res.checkpoints || [];
+    const allCkpts = res.checkpoints || [];
+    const imageCkpts = allCkpts.filter(c => !getCheckpointMeta(c).isVideo);
+    const ckpts = imageCkpts.length ? imageCkpts : allCkpts;
     const loras = res.loras || [];
     const loraDetails = res.lora_details || [];
     const current = res.current_checkpoint || "";
 
+    // 1. 常规工坊默认模型与推荐分辨率
+    const stdCkptSelect = $("std-checkpoint-select");
+    if (stdCkptSelect) {
+      if (ckpts.length) {
+        const defaultStd = ckpts.find(c => c === current) || ckpts.find(c => !getCheckpointMeta(c).isAnime) || ckpts[0];
+        stdCkptSelect.innerHTML = ckpts.map(c => {
+          const meta = getCheckpointMeta(c);
+          const label = `${c} [${meta.tag}]`;
+          return `<option value="${esc(c)}" ${c === defaultStd ? 'selected' : ''}>${esc(label)}</option>`;
+        }).join("");
+        stdCkptSelect.value = defaultStd;
+        stdCkptSelect.onchange = () => updateStdCkptHint(false);
+        updateStdCkptHint(true);
+      } else {
+        stdCkptSelect.innerHTML = `<option value="">未找到 Checkpoint 模型</option>`;
+      }
+    }
+
+    // 2. 二次元工坊默认模型与推荐分辨率
     const ckptSelect = $("anime-checkpoint-select");
-    if (ckpts.length) {
-      ckptSelect.innerHTML = ckpts.map(c => {
-        const meta = getCheckpointMeta(c);
-        const label = `${c} [${meta.tag}]`;
-        const isSel = c === current || (meta.isAnime && !current.includes("wai"));
-        return `<option value="${esc(c)}" ${isSel ? 'selected' : ''}>${esc(label)}</option>`;
-      }).join("");
-      ckptSelect.onchange = updateAnimeCkptHint;
-      updateAnimeCkptHint();
-    } else {
-      ckptSelect.innerHTML = `<option value="">未找到 Checkpoint 模型</option>`;
+    if (ckptSelect) {
+      if (ckpts.length) {
+        const defaultAnime = ckpts.find(c => /meina/i.test(c)) || ckpts.find(c => /hassaku/i.test(c)) || ckpts.find(c => getCheckpointMeta(c).isAnime) || current || ckpts[0];
+        ckptSelect.innerHTML = ckpts.map(c => {
+          const meta = getCheckpointMeta(c);
+          const label = `${c} [${meta.tag}]`;
+          return `<option value="${esc(c)}" ${c === defaultAnime ? 'selected' : ''}>${esc(label)}</option>`;
+        }).join("");
+        ckptSelect.value = defaultAnime;
+        ckptSelect.onchange = () => updateAnimeCkptHint(true);
+        updateAnimeCkptHint(true);
+      } else {
+        ckptSelect.innerHTML = `<option value="">未找到 Checkpoint 模型</option>`;
+      }
     }
 
     const loraSelect = $("anime-lora-select");
@@ -3449,10 +3853,22 @@ async function loadLocalModels() {
 renderAnimeCharacters();
 renderAnimeStyles();
 renderAnimeInspirations();
+function consumePendingGalleryReuse() {
+  try {
+    const raw = localStorage.getItem("comfyweb_pending_reuse");
+    if (!raw) return;
+    localStorage.removeItem("comfyweb_pending_reuse");
+    const job = JSON.parse(raw);
+    if (job && typeof job === "object") {
+      applyReuseFromJob(job);
+    }
+  } catch (_) {}
+}
+
 initAnimeScenarios();
 initAnimeCkptGuide();
 updateAnimeNegativePrompt();
-loadLocalModels();
+loadLocalModels().then(consumePendingGalleryReuse);
 
 // 本地 LM Studio 无限制翻译小模型启停与状态刷新
 let _lmsBusy = false;
@@ -3467,7 +3883,7 @@ async function refreshLmsStatus() {
     const loaded = Boolean(st.target_loaded);
     const srv = Boolean(st.server_running);
     if (pill && dot && txt) {
-      dot.className = "status-dot " + (loaded ? "ok" : (srv ? "warn" : "err"));
+      dot.className = "status-dot " + (loaded ? "green" : (srv ? "yellow" : "red"));
       txt.textContent = loaded ? "本地翻译: 运行中" : (srv ? "本地翻译: 未加载" : "本地翻译: 已停止");
       pill.dataset.loaded = loaded ? "1" : "0";
     }
@@ -3486,6 +3902,7 @@ async function refreshLmsStatus() {
       }
     }
   } catch (e) {
+    if (dot) dot.className = "status-dot red";
     if (txt) txt.textContent = "本地翻译: 离线";
   }
 }
@@ -3493,8 +3910,10 @@ async function refreshLmsStatus() {
 async function startLmsService() {
   if (_lmsBusy) return;
   _lmsBusy = true;
+  const dot = $("lms-dot");
   const txt = $("lms-text");
   const modalSt = $("lms-modal-status");
+  if (dot) dot.className = "status-dot yellow";
   if (txt) txt.textContent = "本地翻译: 启动中…";
   if (modalSt) modalSt.textContent = "⏳ 正在启动 LM Studio 并以纯 CPU 加载 3B 模型…";
   try {
@@ -3513,8 +3932,10 @@ async function startLmsService() {
 async function stopLmsService() {
   if (_lmsBusy) return;
   _lmsBusy = true;
+  const dot = $("lms-dot");
   const txt = $("lms-text");
   const modalSt = $("lms-modal-status");
+  if (dot) dot.className = "status-dot yellow";
   if (txt) txt.textContent = "本地翻译: 卸载中…";
   if (modalSt) modalSt.textContent = "⏳ 正在卸载模型释放内存…";
   try {
@@ -3549,8 +3970,379 @@ function initLmsControls() {
   setInterval(refreshLmsStatus, 10000);
 }
 
-// 页面常规初始化
-checkSystemStatus();
-refreshGallery();
-initQueueSystem();
-initLmsControls();
+// 多账户认证、首页公开画廊与权限控制
+let _authMode = "login";
+let _workspaceInitialized = false;
+
+let _showcaseTimer = null;
+let _showcaseIdx = 0;
+let _showcaseKeyHandler = null;
+let _showcaseRevealObserver = null;
+
+function initShowcaseReveal() {
+  const targets = document.querySelectorAll("#public-showcase-page .reveal-on-scroll");
+  if (!targets.length) return;
+  if (_showcaseRevealObserver) _showcaseRevealObserver.disconnect();
+  if (!("IntersectionObserver" in window)) {
+    targets.forEach(el => el.classList.add("is-visible"));
+    return;
+  }
+  _showcaseRevealObserver = new IntersectionObserver((entries) => {
+    entries.forEach(entry => {
+      if (entry.isIntersecting) {
+        entry.target.classList.add("is-visible");
+        _showcaseRevealObserver.unobserve(entry.target);
+      }
+    });
+  }, { threshold: 0.12, rootMargin: "0px 0px -40px 0px" });
+  targets.forEach(el => _showcaseRevealObserver.observe(el));
+}
+
+async function loadPublicShowcase() {
+  const grid = $("showcase-grid");
+  const deck = $("showcase-deck");
+  const dotsEl = $("showcase-dots");
+  if (!grid) return;
+  initShowcaseReveal();
+  try {
+    const items = await api("/api/showcase");
+    if (!items.length) {
+      grid.innerHTML = '<p class="hint">暂无公开示例图片</p>';
+      return;
+    }
+
+    grid.innerHTML = items.map((it, i) => `
+      <div class="deck-card" data-idx="${i}">
+        <img src="${esc(it.url)}" alt="${esc(it.title)}" decoding="async" />
+        <div class="deck-card-info">
+          <div class="deck-card-title">${esc(it.title)}</div>
+          <div class="deck-card-model">${esc(it.model)}</div>
+          <div class="deck-card-meta">${esc(it.style)} · ${esc(it.size)}</div>
+        </div>
+      </div>
+    `).join("");
+
+    if (dotsEl) {
+      dotsEl.innerHTML = items.map((_, i) => `<button class="showcase-dot ${i === 0 ? "active" : ""}" type="button" aria-label="切换到第 ${i + 1} 张" data-idx="${i}"></button>`).join("");
+    }
+
+    const cards = Array.from(grid.querySelectorAll(".deck-card"));
+    const updateDeck = (idx) => {
+      const n = items.length;
+      _showcaseIdx = ((idx % n) + n) % n;
+      const prevIdx = (_showcaseIdx - 1 + n) % n;
+      const nextIdx = (_showcaseIdx + 1) % n;
+      cards.forEach((c, i) => {
+        c.classList.remove("is-center", "is-prev", "is-next", "is-back");
+        if (i === _showcaseIdx) c.classList.add("is-center");
+        else if (i === prevIdx) c.classList.add("is-prev");
+        else if (i === nextIdx) c.classList.add("is-next");
+        else c.classList.add("is-back");
+      });
+      if (dotsEl) {
+        dotsEl.querySelectorAll(".showcase-dot").forEach((d, i) => d.classList.toggle("active", i === _showcaseIdx));
+      }
+    };
+
+    updateDeck(0);
+
+    let isDeckHovered = false;
+    const startAuto = () => {
+      if (_showcaseTimer) clearInterval(_showcaseTimer);
+      _showcaseTimer = setInterval(() => updateDeck(_showcaseIdx + 1), 3800);
+    };
+    const stopAuto = () => {
+      if (_showcaseTimer) { clearInterval(_showcaseTimer); _showcaseTimer = null; }
+    };
+    const goTo = (idx) => {
+      updateDeck(idx);
+      if (!isDeckHovered) startAuto();
+    };
+    startAuto();
+
+    if (deck) {
+      deck.onmouseenter = () => { isDeckHovered = true; stopAuto(); };
+      deck.onmouseleave = () => { isDeckHovered = false; startAuto(); };
+
+      // 移动端 / 触控板左右滑动切牌
+      let touchStartX = 0;
+      deck.ontouchstart = (e) => {
+        if (e.touches && e.touches.length === 1) {
+          touchStartX = e.touches[0].clientX;
+          stopAuto();
+        }
+      };
+      deck.ontouchend = (e) => {
+        if (!touchStartX || !e.changedTouches || !e.changedTouches.length) return;
+        const dx = e.changedTouches[0].clientX - touchStartX;
+        touchStartX = 0;
+        if (Math.abs(dx) > 40) {
+          goTo(dx > 0 ? _showcaseIdx - 1 : _showcaseIdx + 1);
+        } else {
+          startAuto();
+        }
+      };
+    }
+
+    cards.forEach(c => {
+      c.onclick = () => {
+        const targetIdx = +c.dataset.idx;
+        if (targetIdx !== _showcaseIdx) goTo(targetIdx);
+      };
+    });
+    if (dotsEl) {
+      dotsEl.querySelectorAll(".showcase-dot").forEach(d => {
+        d.onclick = () => goTo(+d.dataset.idx);
+      });
+    }
+    if ($("showcase-prev")) $("showcase-prev").onclick = () => goTo(_showcaseIdx - 1);
+    if ($("showcase-next")) $("showcase-next").onclick = () => goTo(_showcaseIdx + 1);
+
+    if (_showcaseKeyHandler) window.removeEventListener("keydown", _showcaseKeyHandler);
+    _showcaseKeyHandler = (e) => {
+      if (currentUser) return;
+      if ($("auth-modal") && $("auth-modal").classList.contains("open")) return;
+      if (e.key === "ArrowLeft") goTo(_showcaseIdx - 1);
+      else if (e.key === "ArrowRight") goTo(_showcaseIdx + 1);
+    };
+    window.addEventListener("keydown", _showcaseKeyHandler);
+  } catch (e) {
+    grid.innerHTML = `<p class="hint">示例画廊加载失败: ${esc(e.message)}</p>`;
+  }
+}
+
+async function loadAdminUsersFilter() {
+  const sel = $("admin-owner-filter");
+  if (!sel || !currentUser || currentUser.role !== "admin") return;
+  const reqSeq = _authSessionSeq;
+  try {
+    const users = await api(`/api/auth/users?_t=${Date.now()}`, { cache: "no-store" });
+    if (reqSeq !== _authSessionSeq || !currentUser || currentUser.role !== "admin") return;
+    sel.innerHTML = `<option value="">我的工作台</option><option value="__all__">全部用户作品</option>` +
+      users.map(u => `<option value="${esc(u.username)}">${esc(u.username)}${u.role === "admin" ? " (管理员)" : ""}</option>`).join("");
+    sel.value = "";
+    sel.onchange = refreshGallery;
+  } catch (_) {}
+}
+
+function resetUserWorkspaceState(isAuth) {
+  _authSessionSeq += 1;
+
+  // 1. 停止上一账号的轮询与计时器
+  if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+  if (elapsedTimer) { clearInterval(elapsedTimer); elapsedTimer = null; }
+  if (queuePollTimer) { clearInterval(queuePollTimer); queuePollTimer = null; }
+  currentRunningJobId = null;
+  currentTrackedJobId = null;
+
+  // 2. 清空主展示台与任务队列视图
+  currentHeroJob = null;
+  if ($("hero-result-view")) { $("hero-result-view").hidden = true; $("hero-result-view").innerHTML = ""; }
+  if ($("hero-generating-view")) $("hero-generating-view").hidden = true;
+  if ($("hero-info")) $("hero-info").hidden = true;
+  if ($("hero-placeholder")) { $("hero-placeholder").hidden = false; $("hero-placeholder").style.display = "flex"; }
+  if ($("queue-running-bar")) $("queue-running-bar").hidden = true;
+  if ($("queue-count-badge")) $("queue-count-badge").hidden = true;
+  if ($("queue-list")) $("queue-list").innerHTML = "";
+  if ($("queue-status-title")) $("queue-status-title").textContent = "生成队列空闲 · 随时可添加任务";
+  if ($("queue-pulse-dot")) $("queue-pulse-dot").className = "queue-pulse-dot idle";
+
+  // 3. 彻底清空画廊数据、灯箱、管理员筛选与参考图缓存
+  galleryData = [];
+  if (typeof lightboxItems !== "undefined") lightboxItems = [];
+  if ($("gallery-lightbox-modal")) $("gallery-lightbox-modal").classList.remove("open");
+  if ($("gallery-grid")) $("gallery-grid").innerHTML = isAuth ? '<p class="hint">正在加载我的画廊…</p>' : "";
+  if ($("admin-owner-filter")) $("admin-owner-filter").value = "";
+
+  selectedRef = null;
+  refNaturalDims = null;
+  if ($("ref-grid")) {
+    delete $("ref-grid").dataset.loaded;
+    $("ref-grid")._items = [];
+    $("ref-grid").innerHTML = '<p class="hint">加载中…</p>';
+  }
+  if ($("ref-preview-bar")) $("ref-preview-bar").hidden = true;
+  if ($("logs-terminal")) $("logs-terminal").textContent = "等待启动…";
+
+  try { localStorage.setItem("comfyweb_gallery_sync", String(Date.now())); } catch (_) {}
+}
+
+function applyAuthUI(user) {
+  currentUser = user || null;
+  const isAuth = Boolean(currentUser);
+  const isAdmin = Boolean(currentUser && currentUser.role === "admin");
+
+  resetUserWorkspaceState(isAuth);
+
+  document.body.classList.toggle("public-landing", !isAuth);
+  if (isAuth && _showcaseTimer) {
+    clearInterval(_showcaseTimer);
+    _showcaseTimer = null;
+  }
+
+  if ($("public-showcase-page")) $("public-showcase-page").hidden = isAuth;
+  if ($("main-workspace")) $("main-workspace").hidden = !isAuth;
+  if ($("auth-open-btn")) $("auth-open-btn").hidden = isAuth;
+  if ($("header-auth-tip")) $("header-auth-tip").hidden = isAuth;
+  if ($("auth-user-pill")) $("auth-user-pill").hidden = !isAuth;
+  if ($("auth-user-label") && currentUser) {
+    $("auth-user-label").textContent = `${isAdmin ? "👑" : "👤"} ${currentUser.nickname || currentUser.username}`;
+  }
+
+  // 非管理员隐藏系统配置、LM Studio 启停与打开目录按钮
+  if ($("open-settings-btn")) $("open-settings-btn").hidden = !isAdmin;
+  if ($("lms-status-pill")) $("lms-status-pill").hidden = !isAdmin;
+  if ($("llm-status-pill")) $("llm-status-pill").hidden = !isAdmin;
+  if ($("btn-open-folder")) $("btn-open-folder").hidden = !isAdmin;
+  if ($("hero-open-folder-btn")) $("hero-open-folder-btn").hidden = !isAdmin;
+  if ($("admin-owner-filter")) $("admin-owner-filter").hidden = !isAdmin;
+
+  if (isAuth) {
+    if (!_workspaceInitialized) {
+      _workspaceInitialized = true;
+      checkSystemStatus();
+      initQueueSystem();
+      if (isAdmin) initLmsControls();
+    } else {
+      initQueueSystem();
+      if (isAdmin) initLmsControls();
+    }
+    if (isAdmin) loadAdminUsersFilter();
+    if (useRef) loadPresets("ours");
+    pollHardwareMonitor();
+    refreshGallery();
+  } else {
+    loadPublicShowcase();
+  }
+}
+
+function openAuthModal(mode = "login") {
+  _authMode = mode;
+  const isReg = mode === "register";
+  if ($("auth-modal-title")) $("auth-modal-title").textContent = isReg ? "📝 注册私人工作台账号" : "🔐 登录私人工作台";
+  if ($("auth-submit-btn")) $("auth-submit-btn").textContent = isReg ? "注册并进入工作台" : "立即登录";
+  if ($("auth-tab-login")) $("auth-tab-login").className = isReg ? "btn-ghost" : "btn-magic";
+  if ($("auth-tab-register")) $("auth-tab-register").className = isReg ? "btn-magic" : "btn-ghost";
+  if ($("auth-error-msg")) $("auth-error-msg").textContent = "";
+  if ($("auth-modal")) $("auth-modal").classList.add("open");
+}
+
+async function initAuth() {
+  if ($("auth-open-btn")) $("auth-open-btn").onclick = () => openAuthModal("login");
+  if ($("showcase-login-btn")) $("showcase-login-btn").onclick = () => openAuthModal("login");
+  if ($("showcase-register-btn")) $("showcase-register-btn").onclick = () => openAuthModal("register");
+  if ($("showcase-bottom-login-btn")) $("showcase-bottom-login-btn").onclick = () => openAuthModal("login");
+  if ($("close-auth-btn")) $("close-auth-btn").onclick = () => $("auth-modal").classList.remove("open");
+  if ($("auth-tab-login")) $("auth-tab-login").onclick = () => openAuthModal("login");
+  if ($("auth-tab-register")) $("auth-tab-register").onclick = () => openAuthModal("register");
+
+  if ($("auth-submit-btn")) {
+    $("auth-submit-btn").onclick = async () => {
+      const username = ($("auth-username").value || "").trim();
+      const password = $("auth-password").value || "";
+      const errEl = $("auth-error-msg");
+      errEl.textContent = "";
+      try {
+        const endpoint = _authMode === "register" ? "/api/auth/register" : "/api/auth/login";
+        const res = await api(endpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ username, password }),
+        });
+        $("auth-modal").classList.remove("open");
+        $("auth-password").value = "";
+        applyAuthUI(res.user);
+        showToast(`欢迎回来，${res.user.username}！`, "success");
+      } catch (e) {
+        errEl.textContent = e.message || "操作失败";
+      }
+    };
+  }
+
+  if ($("auth-logout-btn")) {
+    $("auth-logout-btn").onclick = async () => {
+      try { await api("/api/auth/logout", { method: "POST", body: "{}" }); } catch (_) {}
+      applyAuthUI(null);
+      showToast("已退出登录", "success");
+    };
+  }
+
+  if ($("auth-profile-btn")) {
+    $("auth-profile-btn").onclick = () => {
+      if (!currentUser) return;
+      if ($("profile-username")) $("profile-username").value = currentUser.username || "";
+      if ($("profile-role")) $("profile-role").value = currentUser.role === "admin" ? "管理员" : "普通用户";
+      if ($("profile-nickname")) $("profile-nickname").value = currentUser.nickname || "";
+      if ($("profile-old-password")) $("profile-old-password").value = "";
+      if ($("profile-new-password")) $("profile-new-password").value = "";
+      if ($("profile-confirm-password")) $("profile-confirm-password").value = "";
+      if ($("profile-error-msg")) $("profile-error-msg").textContent = "";
+      $("profile-modal")?.classList.add("open");
+    };
+  }
+  if ($("close-profile-btn")) {
+    $("close-profile-btn").onclick = () => $("profile-modal")?.classList.remove("open");
+  }
+  if ($("profile-modal")) {
+    $("profile-modal").addEventListener("click", (e) => {
+      if (e.target === $("profile-modal")) $("profile-modal").classList.remove("open");
+    });
+  }
+  if ($("profile-save-btn")) {
+    $("profile-save-btn").onclick = async () => {
+      const nickname = ($("profile-nickname")?.value || "").trim();
+      const oldPassword = $("profile-old-password")?.value || "";
+      const newPassword = $("profile-new-password")?.value || "";
+      const confirmPassword = $("profile-confirm-password")?.value || "";
+      const errEl = $("profile-error-msg");
+      if (errEl) errEl.textContent = "";
+      if (newPassword || oldPassword || confirmPassword) {
+        if (!oldPassword) {
+          if (errEl) errEl.textContent = "请输入当前密码";
+          return;
+        }
+        if (newPassword.length < 4) {
+          if (errEl) errEl.textContent = "新密码长度至少 4 位";
+          return;
+        }
+        if (newPassword !== confirmPassword) {
+          if (errEl) errEl.textContent = "两次输入的新密码不一致";
+          return;
+        }
+      }
+      try {
+        const res = await api("/api/auth/profile", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            nickname,
+            old_password: oldPassword,
+            new_password: newPassword,
+          }),
+        });
+        $("profile-modal")?.classList.remove("open");
+        applyAuthUI(res.user);
+        showToast(newPassword ? "个人信息与密码已更新" : "个人信息已更新", "success");
+      } catch (e) {
+        if (errEl) errEl.textContent = e.message || "保存失败";
+      }
+    };
+  }
+
+  try {
+    const me = await api("/api/auth/me");
+    applyAuthUI(me.authenticated ? me.user : null);
+  } catch (_) {
+    applyAuthUI(null);
+  }
+}
+
+initAuth();
+
+// 跨标签页同步画廊删除状态
+window.addEventListener("storage", (e) => {
+  if (e.key === "comfyweb_gallery_sync") refreshGallery();
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") refreshGallery();
+});
