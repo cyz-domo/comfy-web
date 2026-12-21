@@ -1563,11 +1563,12 @@
   /* Toast Notification */
   .toast-container {
     position: fixed;
-    bottom: 1.5rem;
+    top: 4.5rem;
     right: 1.5rem;
     z-index: 1000;
     display: flex;
     flex-direction: column;
+    align-items: flex-end;
     gap: 0.5rem;
     pointer-events: none;
   }
@@ -1585,12 +1586,24 @@
     gap: 0.5rem;
     animation: toastIn 0.25s ease-out;
     pointer-events: auto;
+    cursor: default;
   }
+  .toast-close {
+    background: transparent;
+    border: none;
+    color: rgba(250, 247, 242, 0.65);
+    cursor: pointer;
+    font-size: 0.9rem;
+    line-height: 1;
+    padding: 0 0.15rem;
+    margin-left: 0.25rem;
+  }
+  .toast-close:hover { color: #FAF7F2; }
   .toast.success { border-color: rgba(74, 222, 128, 0.45); }
   .toast.warn { border-color: rgba(251, 191, 36, 0.45); }
   .toast.error { border-color: rgba(248, 113, 113, 0.5); }
   @keyframes toastIn {
-    from { opacity: 0; transform: translateY(10px); }
+    from { opacity: 0; transform: translateY(-10px); }
     to { opacity: 1; transform: translateY(0); }
   }
 
@@ -1886,6 +1899,30 @@ body.public-landing #auth-open-btn:hover {
   background: #332E2A;
   transform: translateY(-1px);
   box-shadow: 0 10px 24px rgba(28, 25, 23, 0.18);
+}
+
+.header-github-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  color: #44403C;
+  background: rgba(255, 253, 250, 0.82);
+  border: 1px solid rgba(28, 25, 23, 0.1);
+  text-decoration: none;
+  flex-shrink: 0;
+  transition: color 0.2s ease, background 0.2s ease, border-color 0.2s ease, transform 0.2s ease;
+}
+.header-github-link:hover {
+  color: #1C1917;
+  background: #FFFFFF;
+  border-color: rgba(196, 108, 72, 0.35);
+  transform: translateY(-1px);
+}
+body:not(.public-landing) .header-github-link {
+  display: none;
 }
 
 /* 公开首页容器 */
@@ -2374,6 +2411,18 @@ body.public-landing #auth-open-btn:hover {
 
 .footer-sep {
   opacity: 0.45;
+}
+.footer-github-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.32rem;
+  color: #57534E;
+  text-decoration: none;
+  font-weight: 600;
+  transition: color 0.2s ease;
+}
+.footer-github-link:hover {
+  color: #1C1917;
 }
 
 /* 下滑渐现动画 */
