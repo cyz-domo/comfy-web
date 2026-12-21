@@ -2845,7 +2845,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/gallery/open-folder":
             if not _require_admin(self):
                 return
-            self.handle_open_folder()
+            self.handle_open_folder(body)
         elif path == "/api/lmstudio/start":
             if not _require_admin(self):
                 return
@@ -2879,18 +2879,26 @@ class Handler(BaseHTTPRequestHandler):
             "file": gif_name
         })
 
-    def handle_open_folder(self):
+    def handle_open_folder(self, body=None):
         if not is_local_client(self):
             self.send_json(403, {"error": "仅支持在运行本服务的电脑本机打开文件夹，远程网络或穿透映射访问已被禁止。"})
             return
         try:
-            target = os.path.abspath(OUTPUT_DIR)
+            target = os.path.normpath(os.path.abspath(OUTPUT_DIR))
             if not os.path.exists(target):
                 os.makedirs(target, exist_ok=True)
+            select_file = os.path.basename(str((body or {}).get("file") or "").strip())
+            select_path = os.path.normpath(os.path.join(target, select_file)) if select_file else ""
             if sys.platform == "win32":
-                os.startfile(target)
+                if select_path and os.path.isfile(select_path):
+                    subprocess.Popen(["explorer.exe", f"/select,{select_path}"])
+                else:
+                    subprocess.Popen(["explorer.exe", target])
             elif sys.platform == "darwin":
-                subprocess.Popen(["open", target])
+                if select_path and os.path.isfile(select_path):
+                    subprocess.Popen(["open", "-R", select_path])
+                else:
+                    subprocess.Popen(["open", target])
             else:
                 subprocess.Popen(["xdg-open", target])
             self.send_json(200, {"ok": True, "path": target})

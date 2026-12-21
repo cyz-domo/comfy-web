@@ -1254,13 +1254,17 @@ function isLocalHostClient() {
   return h === "localhost" || h === "127.0.0.1" || h === "::1" || h === "[::1]";
 }
 
-async function openLocalOutputsFolder(btnEl) {
+async function openLocalOutputsFolder(btnEl, fileName = "") {
   if ((btnEl && btnEl.disabled) || !isLocalHostClient()) {
     alert("该功能仅支持在部署本服务的电脑本机打开文件夹。\n当前为远程或网络映射访问，为了系统安全禁止触发打开本地文件夹。");
     return;
   }
   try {
-    const res = await api("/api/gallery/open-folder", { method: "POST" });
+    const res = await api("/api/gallery/open-folder", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(fileName ? { file: fileName } : {}),
+    });
     if (!res.ok) {
       alert("打开文件夹失败: " + (res.error || "未知错误"));
     } else {
@@ -1273,7 +1277,10 @@ async function openLocalOutputsFolder(btnEl) {
 
 $("btn-open-folder").onclick = () => openLocalOutputsFolder($("btn-open-folder"));
 if ($("hero-open-folder-btn")) {
-  $("hero-open-folder-btn").onclick = () => openLocalOutputsFolder($("hero-open-folder-btn"));
+  $("hero-open-folder-btn").onclick = () => {
+    const f = currentHeroJob ? (currentHeroJob.image?.file || currentHeroJob.video?.file || currentHeroJob.gif?.file || "") : "";
+    openLocalOutputsFolder($("hero-open-folder-btn"), f);
+  };
 }
 
 let galleryData = [];
@@ -1770,21 +1777,16 @@ async function checkSystemStatus() {
       $("llm-status-pill").title = "LLM 未启用或未就绪 · 点击配置";
     }
 
-    // 本地文件夹打开权限控制 (仅本机访问可用)
+    // 本地文件夹打开权限控制 (仅本机管理员访问时显示，公网/FRP 域名访问直接隐藏)
     const isLocal = (st && st.is_local !== undefined) ? st.is_local : isLocalHostClient();
+    const isAdminUser = Boolean(currentUser && currentUser.role === "admin");
     [$("btn-open-folder"), $("hero-open-folder-btn")].forEach(btn => {
       if (!btn) return;
-      if (!isLocal) {
-        btn.disabled = true;
-        btn.style.opacity = "0.45";
-        btn.style.cursor = "not-allowed";
-        btn.title = "已禁用：仅支持在部署本服务的电脑本机打开文件夹（当前为远程/网络映射访问）";
-      } else {
-        btn.disabled = false;
-        btn.style.opacity = "1";
-        btn.style.cursor = "pointer";
-        btn.title = "在本地文件管理器中打开 outputs 文件夹";
-      }
+      btn.hidden = !(isAdminUser && isLocal);
+      btn.disabled = !isLocal;
+      btn.style.opacity = "1";
+      btn.style.cursor = "pointer";
+      btn.title = "在本地文件管理器中打开 outputs 文件夹";
     });
 
     fillSettingsForm(llm);
@@ -4217,8 +4219,8 @@ function applyAuthUI(user) {
   if ($("open-settings-btn")) $("open-settings-btn").hidden = !isAdmin;
   if ($("lms-status-pill")) $("lms-status-pill").hidden = !isAdmin;
   if ($("llm-status-pill")) $("llm-status-pill").hidden = !isAdmin;
-  if ($("btn-open-folder")) $("btn-open-folder").hidden = !isAdmin;
-  if ($("hero-open-folder-btn")) $("hero-open-folder-btn").hidden = !isAdmin;
+  if ($("btn-open-folder")) $("btn-open-folder").hidden = !(isAdmin && isLocalHostClient());
+  if ($("hero-open-folder-btn")) $("hero-open-folder-btn").hidden = !(isAdmin && isLocalHostClient());
   if ($("admin-owner-filter")) $("admin-owner-filter").hidden = !isAdmin;
 
   if (isAuth) {
